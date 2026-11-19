@@ -30,7 +30,7 @@ _SINGULAR_CONDITION = 1e12
 
 
 def dv01_hedge(*, position_dv01: float, hedge_dv01: float) -> float:
-    r"""Return the hedge face per 100 face of the position.
+    r"""Return the hedge face per unit face of the position (both DV01s per 100 face).
 
     .. math:: n = -\mathrm{DV01}_p / \mathrm{DV01}_h
 
@@ -51,7 +51,7 @@ def dv01_hedge(*, position_dv01: float, hedge_dv01: float) -> float:
 
 @dataclass(frozen=True, slots=True)
 class KeyRateHedge:
-    """Hedge amounts (face per 100 face of the position) and the DV01 left at every pillar."""
+    """Hedge amounts (hedge face per unit position face) and the DV01 left at every pillar."""
 
     notionals: tuple[float, ...]
     residual_dv01: tuple[tuple[date, float], ...]

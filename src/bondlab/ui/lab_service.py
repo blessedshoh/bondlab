@@ -400,7 +400,7 @@ def _hedge_route(payload: Mapping[str, object]) -> Mapping[str, object]:
             {
                 "tenor": label,
                 "coupon": coupon * 100.0,
-                "face": n * scale,
+                "face": n * face,
                 "maturity": bond.schedule.periods[-1].payment_date.isoformat(),
             }
             for (label, coupon, bond), n in zip(hedges, notionals, strict=True)

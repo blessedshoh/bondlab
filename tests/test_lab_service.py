@@ -135,6 +135,23 @@ def test_hedge_route_dv01() -> None:
     assert _num(out["netDv01"]) == pytest.approx(0.0, abs=1e-6)
 
 
+def test_hedge_face_is_in_the_same_units_as_the_position_face() -> None:
+    # A 10-year 4% hedged with the on-the-run 10-year: their DV01s per 100 face are within
+    # a few percent of each other, so the hedge face must be close to the position face.
+    out = handle(
+        "hedge",
+        {
+            "curve": CURVE_INPUT,
+            "position": TEN_YEAR,
+            "faceAmount": 1_000_000,
+            "mode": "dv01",
+            "hedgeTenors": ["10 Yr"],
+        },
+    )
+    (hedge,) = [_map(h) for h in _list(out["hedges"])]
+    assert -1_100_000 < _num(hedge["face"]) < -900_000
+
+
 def test_hedge_route_refuses_unsolvable() -> None:
     with pytest.raises(
         PayloadError, match=r"one hedge per tenor|twice|singular|not a pillar|exactly one"
