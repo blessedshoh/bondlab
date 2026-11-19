@@ -58,6 +58,13 @@ from bondlab.markets.uzbekistan import (
     uz_yield_convention,
 )
 from bondlab.models.hull_white import HullWhite1F
+from bondlab.models.kwf_tree import (
+    RateTree,
+    TreeNode,
+    TreeValuation,
+    calibrate_rate_tree,
+    value_on_tree,
+)
 from bondlab.models.oas import (
     build_lattice_for,
     effective_convexity,
@@ -175,6 +182,7 @@ __all__ = [
     "NelsonSiegel",
     "NoLeap365",
     "ParSwapQuote",
+    "RateTree",
     "Schedule",
     "SchedulePeriod",
     "TangentEstimate",
@@ -182,6 +190,8 @@ __all__ = [
     "Thirty360",
     "ThirtyE360",
     "ThirtyE360ISDA",
+    "TreeNode",
+    "TreeValuation",
     "TrinomialLattice",
     "UnitedKingdom",
     "UnitedStates",
@@ -197,6 +207,7 @@ __all__ = [
     "bootstrap",
     "bootstrap_textbook",
     "build_lattice_for",
+    "calibrate_rate_tree",
     "clean_price_from_curve",
     "clean_price_from_yield",
     "convexity",
@@ -235,6 +246,7 @@ __all__ = [
     "uz_treasury_bill",
     "uz_treasury_bond",
     "uz_yield_convention",
+    "value_on_tree",
     "yield_from_clean_price",
     "yield_from_dirty_price",
     "z_spread",
