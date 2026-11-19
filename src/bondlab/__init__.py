@@ -44,6 +44,7 @@ from bondlab.instruments.base import Bond, Instrument
 from bondlab.instruments.callable_bond import CallableBond, ExerciseRight
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
 from bondlab.instruments.frn import FloatingRateNote, discount_margin
+from bondlab.instruments.textbook import TEXTBOOK_ISSUE_DATE, textbook_bond, textbook_bond_periods
 from bondlab.instruments.zero_coupon import treasury_bill, zero_coupon_bond
 from bondlab.markets.uzbekistan import (
     UZ_COUPON_PERIOD_DAYS,
@@ -69,6 +70,15 @@ from bondlab.models.oas import (
 from bondlab.models.trinomial import TrinomialLattice
 from bondlab.pricing.curve_pricing import clean_price_from_curve, dirty_price_from_curve
 from bondlab.pricing.spreads import asset_swap_spread, g_spread, i_spread, z_spread
+from bondlab.pricing.textbook import (
+    TangentEstimate,
+    bootstrap_textbook,
+    price_path,
+    tangent_estimates,
+    textbook_convention,
+    textbook_price,
+    textbook_risk,
+)
 from bondlab.pricing.yield_pricing import (
     clean_price_from_yield,
     current_yield,
@@ -125,6 +135,7 @@ __all__ = [
     "CALENDARS",
     "DAY_COUNTS",
     "MARKETS",
+    "TEXTBOOK_ISSUE_DATE",
     "UZ_COUPON_PERIOD_DAYS",
     "UZ_NOMINAL_SUM",
     "UZ_SETTLEMENT_DAYS",
@@ -166,6 +177,7 @@ __all__ = [
     "ParSwapQuote",
     "Schedule",
     "SchedulePeriod",
+    "TangentEstimate",
     "Target",
     "Thirty360",
     "ThirtyE360",
@@ -183,6 +195,7 @@ __all__ = [
     "asset_swap_spread",
     "bond_curve_pricer",
     "bootstrap",
+    "bootstrap_textbook",
     "build_lattice_for",
     "clean_price_from_curve",
     "clean_price_from_yield",
@@ -206,8 +219,15 @@ __all__ = [
     "modified_duration",
     "oas_from_clean_price",
     "option_value",
+    "price_path",
     "pv01",
     "simple_yield",
+    "tangent_estimates",
+    "textbook_bond",
+    "textbook_bond_periods",
+    "textbook_convention",
+    "textbook_price",
+    "textbook_risk",
     "treasury_bill",
     "uz_bill_price_from_yield",
     "uz_bill_yield_from_price",
