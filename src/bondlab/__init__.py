@@ -40,6 +40,14 @@ from bondlab.curves.interpolation import (
     NaturalCubicSpline,
 )
 from bondlab.curves.nelson_siegel import NelsonSiegel
+from bondlab.data.treasury import (
+    TENORS,
+    Tenor,
+    TreasuryCurve,
+    TreasuryDay,
+    parse_treasury_csv,
+    treasury_curve,
+)
 from bondlab.instruments.base import Bond, Instrument
 from bondlab.instruments.callable_bond import CallableBond, ExerciseRight
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
@@ -117,6 +125,7 @@ from bondlab.risk.bump import (
     curve_dv01,
     key_rate_durations,
 )
+from bondlab.risk.hedge import KeyRateHedge, dv01_hedge, key_rate_hedge
 from bondlab.time.calendars import (
     HolidayCalendar,
     JointCalendar,
@@ -149,6 +158,7 @@ __all__ = [
     "CALENDARS",
     "DAY_COUNTS",
     "MARKETS",
+    "TENORS",
     "TEXTBOOK_ISSUE_DATE",
     "UZ_COUPON_PERIOD_DAYS",
     "UZ_NOMINAL_SUM",
@@ -184,6 +194,7 @@ __all__ = [
     "HullWhite1F",
     "Instrument",
     "JointCalendar",
+    "KeyRateHedge",
     "LinearOnLogDiscount",
     "LinearOnZeroRate",
     "MarketConventions",
@@ -198,9 +209,12 @@ __all__ = [
     "SchedulePeriod",
     "TangentEstimate",
     "Target",
+    "Tenor",
     "Thirty360",
     "ThirtyE360",
     "ThirtyE360ISDA",
+    "TreasuryCurve",
+    "TreasuryDay",
     "TreeNode",
     "TreeValuation",
     "TrinomialLattice",
@@ -230,17 +244,20 @@ __all__ = [
     "dirty_price_from_yield",
     "discount_margin",
     "dv01",
+    "dv01_hedge",
     "effective_convexity",
     "effective_duration",
     "g_spread",
     "i_spread",
     "key_rate_durations",
+    "key_rate_hedge",
     "lattice_clean_price",
     "lattice_dirty_price",
     "macaulay_duration",
     "modified_duration",
     "oas_from_clean_price",
     "option_value",
+    "parse_treasury_csv",
     "price_path",
     "pv01",
     "simple_yield",
@@ -251,6 +268,7 @@ __all__ = [
     "textbook_price",
     "textbook_risk",
     "treasury_bill",
+    "treasury_curve",
     "uz_bill_price_from_yield",
     "uz_bill_yield_from_price",
     "uz_coupon_schedule",

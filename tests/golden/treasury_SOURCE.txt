@@ -1,0 +1,3 @@
+Source: U.S. Department of the Treasury, Daily Treasury Par Yield Curve Rates
+(https://home.treasury.gov/resource-center/data-chart-center/interest-rates), public domain.
+Rows copied verbatim from the yearly CSV files for 1990, 2004 and 2026, downloaded 2026-11-20.
