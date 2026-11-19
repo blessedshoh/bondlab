@@ -41,6 +41,7 @@ from bondlab.curves.bootstrap import BondQuote, BootstrapInstrument, DepositQuot
 from bondlab.curves.discount_curve import DiscountCurve
 from bondlab.curves.interpolation import InterpolationScheme
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
+from bondlab.pricing.curve_pricing import dirty_price_from_curve
 from bondlab.time.daycount import Act365Fixed
 
 _BILL_MONTHS = 6
@@ -224,6 +225,35 @@ def treasury_curve(day: TreasuryDay, scheme: InterpolationScheme) -> TreasuryCur
     return TreasuryCurve(curve=curve, used=used, missing=missing)
 
 
+def treasury_par_yield(curve: DiscountCurve, maturity: date) -> float:
+    r"""Return the coupon at which a Treasury note issued on the curve date prices at par.
+
+    A bond's price on a curve is linear in its coupon, :math:`P(c) = P_0 + c\,(P_1 - P_0)`,
+    where :math:`P_0` and :math:`P_1` are the prices with coupons of 0 and 100%, both
+    built with :meth:`FixedRateBond.us_treasury` (so stubs, payment-date adjustment and
+    the ACT/ACT accrual are those of a real note). The par yield solves :math:`P(c)=100`.
+
+    Raises
+    ------
+    ValueError
+        If ``maturity`` is not after the curve's reference date.
+
+    References
+    ----------
+    .. [1] Tuckman, B. and Serrat, A., *Fixed Income Securities*, 3rd ed., Ch. 2 (par
+       rates from discount factors).
+    """
+    reference = curve.reference_date
+    if maturity <= reference:
+        msg = f"maturity {maturity} must be after the curve's reference date {reference}"
+        raise ValueError(msg)
+    zero = FixedRateBond.us_treasury(issue_date=reference, maturity_date=maturity, coupon_rate=0.0)
+    unit = FixedRateBond.us_treasury(issue_date=reference, maturity_date=maturity, coupon_rate=1.0)
+    p0 = dirty_price_from_curve(zero, curve, reference)
+    p1 = dirty_price_from_curve(unit, curve, reference)
+    return (100.0 - p0) / (p1 - p0)
+
+
 __all__ = [
     "TENORS",
     "Tenor",
@@ -231,4 +261,5 @@ __all__ = [
     "TreasuryDay",
     "parse_treasury_csv",
     "treasury_curve",
+    "treasury_par_yield",
 ]

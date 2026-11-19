@@ -61,6 +61,43 @@ def _by_pillar(krds: Sequence[KeyRateDuration]) -> dict[date, float]:
     return {k.pillar_date: k.dv01 for k in krds}
 
 
+def residual_key_rates(
+    position: Sequence[KeyRateDuration],
+    hedges: Sequence[Sequence[KeyRateDuration]],
+    notionals: Sequence[float],
+) -> tuple[tuple[date, float], ...]:
+    r"""Return the DV01 left at each pillar after holding ``notionals`` of each hedge.
+
+    .. math:: r_t = b_t + \sum_h n_h A_{th}
+
+    Raises
+    ------
+    ValueError
+        If ``notionals`` and ``hedges`` differ in length.
+
+    References
+    ----------
+    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., Ch. 6.
+    """
+    if len(notionals) != len(hedges):
+        msg = (
+            f"one notional per hedge is needed; received {len(notionals)} for {len(hedges)} hedges"
+        )
+        raise ValueError(msg)
+    columns = [_by_pillar(h) for h in hedges]
+    return tuple(
+        (
+            k.pillar_date,
+            k.dv01
+            + sum(
+                n * column.get(k.pillar_date, 0.0)
+                for n, column in zip(notionals, columns, strict=True)
+            ),
+        )
+        for k in position
+    )
+
+
 def key_rate_hedge(
     position: Sequence[KeyRateDuration],
     hedges: Sequence[Sequence[KeyRateDuration]],
@@ -108,19 +145,10 @@ def key_rate_hedge(
             "choose hedges whose risk sits at different pillars"
         )
         raise ValueError(msg)
-    notionals = np.linalg.solve(matrix, target)
-    residual = tuple(
-        (
-            pillar,
-            dv01
-            + sum(
-                float(n) * column.get(pillar, 0.0)
-                for n, column in zip(notionals, columns, strict=True)
-            ),
-        )
-        for pillar, dv01 in base.items()
+    notionals = tuple(float(n) for n in np.linalg.solve(matrix, target))
+    return KeyRateHedge(
+        notionals=notionals, residual_dv01=residual_key_rates(position, hedges, notionals)
     )
-    return KeyRateHedge(notionals=tuple(float(n) for n in notionals), residual_dv01=residual)
 
 
-__all__ = ["KeyRateHedge", "dv01_hedge", "key_rate_hedge"]
+__all__ = ["KeyRateHedge", "dv01_hedge", "key_rate_hedge", "residual_key_rates"]

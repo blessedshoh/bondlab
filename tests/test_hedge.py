@@ -11,7 +11,7 @@ from bondlab.curves.interpolation import MonotoneConvex
 from bondlab.data.treasury import TENORS, parse_treasury_csv, treasury_curve
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
 from bondlab.risk.bump import KeyRateDuration, bond_curve_pricer, key_rate_durations
-from bondlab.risk.hedge import dv01_hedge, key_rate_hedge
+from bondlab.risk.hedge import dv01_hedge, key_rate_hedge, residual_key_rates
 
 GOLDEN = Path(__file__).parent / "golden"
 (DAY, _) = parse_treasury_csv((GOLDEN / "treasury_2026_sample.csv").read_text(encoding="utf-8"))
@@ -66,3 +66,11 @@ def test_unsolvable_hedges_refused() -> None:
         key_rate_hedge(position, [two_year, two_year], [_pillar("2 Yr"), _pillar("30 Yr")])
     with pytest.raises(ValueError, match="not a pillar"):
         key_rate_hedge(position, [two_year], [date(2031, 1, 1)])
+
+
+def test_residual_key_rates_adds_scaled_hedges() -> None:
+    position = _krds("10 Yr", 0.05)
+    hedge = _krds("10 Yr", DAY.yields[TENORS["10 Yr"]])
+    residual = dict(residual_key_rates(position, [hedge], [-1.0]))
+    for p, h in zip(position, hedge, strict=True):
+        assert residual[p.pillar_date] == pytest.approx(p.dv01 - h.dv01, abs=1e-15)

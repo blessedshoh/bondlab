@@ -61,6 +61,7 @@ from bondlab.risk.bump import bond_curve_pricer, key_rate_durations
 from bondlab.time.conventions import BusinessDayConvention
 from bondlab.time.frequency import Frequency
 from bondlab.time.schedule import DateGeneration
+from bondlab.ui.lab_service import ROUTES as LAB_ROUTES
 from bondlab.ui.payloads import (
     PayloadError,
     as_mapping,
@@ -110,6 +111,7 @@ def handle(route: str, payload: Mapping[str, object]) -> Mapping[str, object]:
         "curve": _curve,
         "oas": _oas,
         "uzbekistan": _uzbekistan,
+        **LAB_ROUTES,
     }
     handler = handlers.get(route)
     if handler is None:

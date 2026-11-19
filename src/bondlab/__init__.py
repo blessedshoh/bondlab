@@ -47,6 +47,7 @@ from bondlab.data.treasury import (
     TreasuryDay,
     parse_treasury_csv,
     treasury_curve,
+    treasury_par_yield,
 )
 from bondlab.instruments.base import Bond, Instrument
 from bondlab.instruments.callable_bond import CallableBond, ExerciseRight
@@ -90,7 +91,13 @@ from bondlab.models.oas import (
     option_value,
 )
 from bondlab.models.trinomial import TrinomialLattice
-from bondlab.pricing.curve_pricing import clean_price_from_curve, dirty_price_from_curve
+from bondlab.pricing.curve_pricing import (
+    CashflowRow,
+    cashflow_table,
+    clean_price_from_curve,
+    clean_price_from_curve_with_spread,
+    dirty_price_from_curve,
+)
 from bondlab.pricing.spreads import asset_swap_spread, g_spread, i_spread, z_spread
 from bondlab.pricing.textbook import (
     TangentEstimate,
@@ -125,7 +132,7 @@ from bondlab.risk.bump import (
     curve_dv01,
     key_rate_durations,
 )
-from bondlab.risk.hedge import KeyRateHedge, dv01_hedge, key_rate_hedge
+from bondlab.risk.hedge import KeyRateHedge, dv01_hedge, key_rate_hedge, residual_key_rates
 from bondlab.time.calendars import (
     HolidayCalendar,
     JointCalendar,
@@ -176,6 +183,7 @@ __all__ = [
     "Cashflow",
     "CashflowKind",
     "CashflowLeg",
+    "CashflowRow",
     "Compounding",
     "ConvertibleMarket",
     "ConvertibleNode",
@@ -233,7 +241,9 @@ __all__ = [
     "bootstrap_textbook",
     "build_lattice_for",
     "calibrate_rate_tree",
+    "cashflow_table",
     "clean_price_from_curve",
+    "clean_price_from_curve_with_spread",
     "clean_price_from_yield",
     "convexity",
     "current_yield",
@@ -260,6 +270,7 @@ __all__ = [
     "parse_treasury_csv",
     "price_path",
     "pv01",
+    "residual_key_rates",
     "simple_yield",
     "tangent_estimates",
     "textbook_bond",
@@ -269,6 +280,7 @@ __all__ = [
     "textbook_risk",
     "treasury_bill",
     "treasury_curve",
+    "treasury_par_yield",
     "uz_bill_price_from_yield",
     "uz_bill_yield_from_price",
     "uz_coupon_schedule",

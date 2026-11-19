@@ -13,6 +13,7 @@ References
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 
 import numpy as np
@@ -129,3 +130,96 @@ def dirty_price_from_curve(bond: Bond, curve: DiscountCurve, settlement: date) -
 def clean_price_from_curve(bond: Bond, curve: DiscountCurve, settlement: date) -> float:
     """Return the clean price per 100 face implied by discounting on ``curve``."""
     return dirty_price_from_curve(bond, curve, settlement) - bond.accrued_interest(settlement)
+
+
+def clean_price_from_curve_with_spread(
+    bond: Bond,
+    curve: DiscountCurve,
+    settlement: date,
+    spread: float,
+    *,
+    compounding: Compounding,
+    frequency: Frequency,
+) -> float:
+    """Return the clean price per 100 face with ``spread`` added to every zero rate.
+
+    The inverse of :func:`bondlab.pricing.spreads.z_spread`: a bond priced here at
+    spread ``s`` has Z-spread ``s``. Used to price a credit bond as the government curve
+    plus a flat spread.
+
+    References
+    ----------
+    .. [1] Fabozzi, F. J., *Handbook of Fixed Income Securities*, 8th ed., Ch. 6
+       ("Zero-volatility spread").
+    """
+    dirty = leg_present_value_with_spread(
+        remaining_leg(bond, settlement),
+        curve,
+        settlement,
+        spread,
+        compounding=compounding,
+        frequency=frequency,
+    )
+    return dirty - bond.accrued_interest(settlement)
+
+
+@dataclass(frozen=True, slots=True)
+class CashflowRow:
+    """One payment date of a priced bond: what is paid, its discount factor, and its value.
+
+    ``discount_factor`` discounts from the payment date back to **settlement**
+    (:math:`P(0,t)/P(0,t_s)`), so the present values add up to the dirty price.
+    ``year_fraction`` is the curve-day-count time from settlement to payment.
+    """
+
+    payment_date: date
+    year_fraction: float
+    amount: float
+    discount_factor: float
+    present_value: float
+
+
+def cashflow_table(
+    bond: Bond,
+    curve: DiscountCurve,
+    settlement: date,
+    *,
+    spread: float,
+    compounding: Compounding,
+    frequency: Frequency,
+) -> tuple[CashflowRow, ...]:
+    r"""Return the remaining cashflows, one row per payment date, valued on ``curve``.
+
+    .. math:: \mathrm{PV}_k = A_k \, rac{P(0, t_k)}{P(0, t_s)}, \qquad
+                ext{dirty price} = \sum_k \mathrm{PV}_k
+
+    ``spread`` is added to every zero rate in ``(compounding, frequency)``, as in
+    :func:`leg_present_value_with_spread`; pass ``0.0`` for the curve itself. Flows paid
+    on the same date (the last coupon and the principal) share one row.
+
+    References
+    ----------
+    .. [1] Tuckman, B. and Serrat, A., *Fixed Income Securities*, 3rd ed., Ch. 2.
+    """
+    settlement_factor = _spread_discount(curve, settlement, spread, compounding, frequency)
+    settlement_time = curve.time_to(settlement)
+    by_date: dict[date, float] = {}
+    for flow in remaining_leg(bond, settlement).flows:
+        by_date[flow.payment_date] = by_date.get(flow.payment_date, 0.0) + flow.amount
+    rows = []
+    for payment_date in sorted(by_date):
+        factor = (
+            _spread_discount(curve, payment_date, spread, compounding, frequency)
+            / settlement_factor
+        )
+        amount = by_date[payment_date]
+        rows.append(
+            CashflowRow(
+                payment_date=payment_date,
+                year_fraction=curve.time_to(payment_date) - settlement_time,
+                amount=amount,
+                discount_factor=factor,
+                present_value=amount * factor,
+            )
+        )
+    return tuple(rows)
