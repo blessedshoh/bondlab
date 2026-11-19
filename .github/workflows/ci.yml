@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: py${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --group dev
+      - name: Tests
+        run: uv run pytest --cov=bondlab --cov-report=xml --cov-report=term-missing
+
+  quality:
+    name: lint, format, types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --group dev
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+      - name: mypy --strict
+        run: uv run mypy
+      - name: No type suppressions
+        # Invariant 2 is enforced, not merely documented.
+        run: |
+          if grep -rn "# type: ignore\[" src/ tests/ examples/ --include='*.py'; then
+            echo "::error::Invariant 2: '# type: ignore' is not permitted."
+            exit 1
+          fi
+      - name: No pandas in the core
+        # Invariant 1: the dependency floor is checked in CI, not trusted.
+        run: |
+          if grep -rnE "^\s*(import|from)\s+pandas" src/bondlab/ --include='*.py'; then
+            echo "::error::Invariant 1: pandas is not a permitted dependency."
+            exit 1
+          fi
+      - name: QuantLib appears only under tests/parity
+        # Invariant: QuantLib is a test oracle, never an implementation.
+        run: |
+          if grep -rln "QuantLib" src/ examples/ --include='*.py'; then
+            echo "::error::QuantLib must not appear outside tests/parity/."
+            exit 1
+          fi
+
+  parity:
+    name: QuantLib parity
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install with the parity oracle
+        run: uv sync --group dev --group parity
+      - name: Parity suite
+        run: uv run pytest -m parity -q
+
+  examples:
+    name: runnable examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: |
+          for f in examples/*.py; do
+            echo "--- $f"
+            uv run python "$f"
+          done

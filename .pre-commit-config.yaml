@@ -1,0 +1,39 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.4
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy --strict
+        entry: .venv/Scripts/python -m mypy
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: no-type-ignore
+        name: Invariant 2 - no type suppressions
+        entry: '# type: ignore\['
+        language: pygrep
+        files: ^(src|tests|examples)/.*\.py$
+
+      - id: no-pandas-in-core
+        name: Invariant 1 - no pandas in the core
+        entry: '^\s*(import|from)\s+pandas'
+        language: pygrep
+        files: ^src/bondlab/.*\.py$

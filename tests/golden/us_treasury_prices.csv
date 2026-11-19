@@ -1,0 +1,9 @@
+issue_date,maturity_date,coupon,settlement,yield,clean_price,provenance
+2008-02-15,2018-02-15,0.057500,2008-02-15,0.065000,94.54774519489966,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2008-02-15,2018-02-15,0.057500,2013-02-15,0.045000,105.54138521804286,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2024-02-15,2034-02-15,0.040000,2024-02-15,0.040000,100.0,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2024-02-15,2034-02-15,0.040000,2024-02-15,0.050000,92.20541885717661,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2024-02-15,2034-02-15,0.040000,2024-02-15,0.030000,108.58431939254092,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2020-06-30,2050-06-30,0.022500,2020-06-30,0.035000,76.89750905290514,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2024-01-31,2026-01-31,0.045000,2024-01-31,0.047500,99.52833380293961,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"
+2024-05-15,2044-05-15,0.050000,2029-05-15,0.042500,108.25609327890207,"closed-form annuity identity; Fabozzi, Handbook of Fixed Income Securities, 8th ed., Ch. 5 eq. (5.1)"

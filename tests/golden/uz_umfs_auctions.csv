@@ -1,0 +1,3 @@
+security,instrument,isin,auction_date,value_date,redemption_date,tenor_days,nominal_sum,coupon_rate,coupon_period_months,coupon_dates,settlement,provenance
+28044UMFS,coupon_bond,UZA000005951,2026-06-02,2026-06-04,2029-06-03,1095,1000000,0.13,6,2026-12-03;2027-06-03;2027-12-02;2028-06-01;2028-11-30;2029-06-03,T+2,Central Bank of Uzbekistan government securities auction announcement 2 June 2026 https://cbu.uz/en/monetary-policy/operations/advertisement/3916231/
+2411UMFS,discount_bill,,2025-01-14,2025-01-16,2026-01-15,364,1000000,,,,T+2,Central Bank of Uzbekistan government securities auction announcement 14 January 2025 https://cbu.uz/en/monetary-policy/operations/advertisement/2091354/

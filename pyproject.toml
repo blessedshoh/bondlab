@@ -1,0 +1,169 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bondlab"
+version = "0.1.0"
+description = "Typed, dependency-light fixed income pricing and risk analytics."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Shohruh", email = "150802813+blessedshoh@users.noreply.github.com" }]
+keywords = ["fixed-income", "bonds", "yield-curve", "duration", "oas", "quantitative-finance"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Typing :: Typed",
+]
+
+# Runtime dependencies. Adding to this list requires explicit sign-off (CLAUDE.md, Invariant 1).
+dependencies = [
+    "numpy>=2.1",
+    "scipy>=1.14.1",
+]
+
+[project.urls]
+Repository = "https://github.com/blessedshoh/bondlab"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "hypothesis>=6.115",
+    "mypy>=1.13",
+    "ruff>=0.8",
+    # Typing-only. scipy ships no stubs of its own, and Invariant 2 forbids suppressing
+    # the resulting errors -- so the stubs are a dev dependency, not an ignore.
+    "scipy-stubs>=1.14",
+]
+# QuantLib is a TEST ORACLE ONLY. It must never appear in [project.dependencies].
+parity = ["QuantLib>=1.36"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bondlab"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/bondlab", "tests", "README.md", "LICENSE", "CLAUDE.md"]
+
+# --------------------------------------------------------------------------
+# mypy
+# --------------------------------------------------------------------------
+[tool.mypy]
+# Type checking runs at 3.12 even though the runtime floor is 3.11. numpy's bundled
+# stubs use PEP 695 `type` statements, which mypy will not parse below 3.12. Nothing in
+# this package's own source uses 3.12+ syntax, so the runtime floor is unaffected.
+python_version = "3.12"
+files = ["src", "tests", "examples"]
+strict = true
+warn_unreachable = true
+disallow_any_explicit = true
+disallow_any_unimported = true
+disallow_any_generics = true
+no_implicit_reexport = true
+warn_return_any = true
+strict_equality = true
+extra_checks = true
+enable_error_code = [
+    "redundant-expr",
+    "possibly-undefined",
+    "truthy-bool",
+    "truthy-iterable",
+    "ignore-without-code",
+    "mutable-override",
+]
+# No per-module overrides. No `# type: ignore`. If a third-party stub is
+# inadequate, wrap it in a typed adapter under src/bondlab/_external/.
+
+# --------------------------------------------------------------------------
+# ruff
+# --------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812",  # trailing-comma-missing: conflicts with the formatter
+    "ISC001",  # single-line-implicit-concat: conflicts with the formatter
+    "D203",    # incompatible with D211 (we take D211)
+    "D213",    # incompatible with D212 (we take D212)
+    "CPY001",  # no per-file copyright headers; LICENSE covers it
+    # TC001/TC002/TC003 want annotation-only imports hidden behind `if TYPE_CHECKING`.
+    # Declined deliberately. The package uses `@runtime_checkable` Protocols and frozen
+    # dataclasses whose annotations name those same Protocols, so which imports are
+    # "type-only" is not a local property -- and the pattern buys nothing here, because
+    # numpy and scipy are imported at runtime anyway. Splitting one import list into two
+    # would trade a real readability cost for no measurable import-time gain.
+    "TC001",
+    "TC002",
+    "TC003",
+]
+
+[tool.ruff.lint.pydocstyle]
+# numpydoc, specifically for its formal `References` section -- Invariant 6
+# (every public function cites its source) has a designated home there.
+convention = "numpy"
+
+[tool.ruff.lint.pylint]
+max-args = 14          # bond constructors legitimately take many *keyword-only* terms
+max-locals = 30        # lattice rollback and bootstrap loops
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["datetime.date"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "S101",     # assert is the point
+    "PLR2004",  # magic values are expected reference numbers in tests
+    "D100", "D101", "D102", "D103", "D104",
+    "INP001",
+]
+"examples/**/*.py" = ["D", "INP001", "T201"]
+"src/bondlab/ui/*.py" = ["S104"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+# --------------------------------------------------------------------------
+# pytest
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-m", "not parity",          # QuantLib parity excluded from the default run
+    "--strict-markers",
+    "--strict-config",
+]
+markers = [
+    "parity: cross-validation against QuantLib (requires the `parity` group)",
+    "golden: asserts against externally sourced reference values in tests/golden/",
+    "slow: lattice and bootstrap convergence tests",
+]
+filterwarnings = ["error"]
+
+# --------------------------------------------------------------------------
+# coverage
+# --------------------------------------------------------------------------
+[tool.coverage.run]
+source = ["src/bondlab"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.$",
+]

@@ -1,0 +1,767 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bondlab — fixed income calculator</title>
+<style>
+:root{
+  --bg:#f7f7f5; --panel:#ffffff; --ink:#16181d; --muted:#6b7280; --line:#e3e4e8;
+  --accent:#1f5fd8; --accent-soft:#e8effc; --good:#0d7a4a; --bad:#b3261e; --warn:#8a5a00;
+  --grid:#eceef2; --shadow:0 1px 2px rgba(16,18,24,.05),0 8px 24px rgba(16,18,24,.05);
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0e1014; --panel:#161920; --ink:#e6e8ee; --muted:#959bab; --line:#252932;
+    --accent:#6c9cff; --accent-soft:#1a2338; --good:#4ade80; --bad:#f87171; --warn:#fbbf24;
+    --grid:#1e222b; --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.3);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.45;
+  -webkit-font-smoothing:antialiased}
+header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;
+  padding:18px 22px 0;max-width:1400px;margin:0 auto}
+header h1{font-size:19px;margin:0;font-weight:650;letter-spacing:-.2px}
+header .tag{font-family:var(--mono);font-size:11px;color:var(--muted);
+  border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+header p{margin:0;color:var(--muted);font-size:12.5px;flex-basis:100%}
+nav{display:flex;gap:2px;padding:14px 22px 0;max-width:1400px;margin:0 auto;
+  border-bottom:1px solid var(--line);flex-wrap:wrap}
+nav button{appearance:none;background:none;border:0;border-bottom:2px solid transparent;
+  color:var(--muted);font:inherit;font-weight:550;padding:9px 14px;cursor:pointer;
+  border-radius:6px 6px 0 0}
+nav button:hover{color:var(--ink);background:var(--accent-soft)}
+nav button[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent)}
+main{max-width:1400px;margin:0 auto;padding:20px 22px 60px}
+.tab{display:none}
+.tab.active{display:block}
+.cols{display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:20px;align-items:start}
+@media (max-width:900px){.cols{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);padding:16px 18px;margin-bottom:18px}
+.card > h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+  margin:0 0 12px;font-weight:650}
+label{display:block;margin-bottom:11px}
+label > span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+input,select{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:7px;
+  background:var(--bg);color:var(--ink);font:inherit;font-family:var(--mono);font-size:13px}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+button.go{width:100%;padding:9px;border:0;border-radius:8px;background:var(--accent);
+  color:#fff;font:inherit;font-weight:600;cursor:pointer;margin-top:4px}
+button.go:hover{filter:brightness(1.08)}
+button.go:disabled{opacity:.55;cursor:progress}
+button.mini{border:1px solid var(--line);background:var(--panel);color:var(--muted);
+  border-radius:6px;font:inherit;font-size:12px;padding:4px 9px;cursor:pointer}
+button.mini:hover{color:var(--ink);border-color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;
+  background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stat{background:var(--panel);padding:11px 13px}
+.stat .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.stat .v{font-family:var(--mono);font-size:19px;font-weight:600;margin-top:3px;
+  font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.stat .s{font-size:11px;color:var(--muted);font-family:var(--mono)}
+.stat.hero .v{font-size:23px;color:var(--accent)}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+th{text-align:right;font-weight:600;color:var(--muted);font-size:11px;text-transform:uppercase;
+  letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+td{padding:5px 8px;border-bottom:1px solid var(--grid);text-align:right;white-space:nowrap}
+tbody tr:hover td{background:var(--accent-soft)}
+tr.past td{color:var(--muted);opacity:.6}
+.scroll{overflow-x:auto;max-height:400px;overflow-y:auto}
+.pill{display:inline-block;font-size:10.5px;font-family:var(--mono);padding:1px 6px;
+  border-radius:999px;border:1px solid currentColor;margin-left:6px}
+.pill.stub{color:var(--warn)} .pill.exdiv{color:var(--bad)}
+.err{background:color-mix(in srgb,var(--bad) 10%,var(--panel));border:1px solid var(--bad);
+  color:var(--bad);border-radius:9px;padding:10px 12px;font-family:var(--mono);font-size:12.5px;
+  margin-bottom:16px;white-space:pre-wrap;word-break:break-word}
+.hint{color:var(--muted);font-size:11.5px;margin:8px 0 0}
+svg{display:block;width:100%;height:auto;overflow:visible}
+.axis{stroke:var(--line);stroke-width:1}
+.gridline{stroke:var(--grid);stroke-width:1}
+.axis-label{fill:var(--muted);font-family:var(--mono);font-size:9.5px}
+.series{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
+.series.alt{stroke:var(--good)}
+.marker{fill:var(--accent)}
+dl.terms{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:12.5px}
+dl.terms dt{color:var(--muted)}
+dl.terms dd{margin:0;font-family:var(--mono);text-align:right}
+.legend{display:flex;gap:16px;font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:5px}
+.neg{color:var(--bad)} .pos{color:var(--good)}
+footer{max-width:1400px;margin:0 auto;padding:0 22px 40px;color:var(--muted);font-size:11.5px}
+</style>
+</head>
+<body>
+<header>
+  <h1>bondlab</h1><span class="tag">fixed income calculator</span>
+  <p>Every convention is explicit. Nothing is defaulted silently.</p>
+</header>
+
+<nav role="tablist">
+  <button role="tab" data-tab="bond" aria-selected="true">Bond</button>
+  <button role="tab" data-tab="curve" aria-selected="false">Curve</button>
+  <button role="tab" data-tab="oas" aria-selected="false">Callable / OAS</button>
+  <button role="tab" data-tab="uz" aria-selected="false">Uzbekistan</button>
+  <button role="tab" data-tab="conv" aria-selected="false">Conventions</button>
+</nav>
+
+<main>
+<div id="err"></div>
+
+<!-- ─────────────── BOND ─────────────── -->
+<section class="tab active" id="tab-bond">
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>Instrument</h2>
+        <label><span>Market preset</span>
+          <select id="b-market"></select></label>
+        <div class="row2">
+          <label><span>Issue / dated</span><input type="date" id="b-issue" value="2024-02-15"></label>
+          <label><span>Maturity</span><input type="date" id="b-maturity" value="2034-02-15"></label>
+        </div>
+        <div class="row2">
+          <label><span>Coupon %</span><input type="number" id="b-coupon" value="4.000" step="0.001"></label>
+          <label><span>Redemption</span><input type="number" id="b-redemption" value="100" step="0.01"></label>
+        </div>
+        <label><span>First coupon (optional — forces a stub)</span>
+          <input type="date" id="b-first"></label>
+      </div>
+      <div class="card">
+        <h2>Quote</h2>
+        <label><span>Settlement</span><input type="date" id="b-settle" value="2026-08-03"></label>
+        <label><span>Quote by</span>
+          <select id="b-mode"><option value="yield">Yield</option><option value="price">Clean price</option></select></label>
+        <label id="b-yield-wrap"><span>Yield %</span><input type="number" id="b-yield" value="4.500" step="0.001"></label>
+        <label id="b-price-wrap" style="display:none"><span>Clean price</span><input type="number" id="b-price" value="96.500" step="0.001"></label>
+        <label><span>Yield convention</span>
+          <select id="b-conv">
+            <option value="street">Street (simple in final period)</option>
+            <option value="true">True / compound throughout</option>
+            <option value="continuous">Continuously compounded</option>
+          </select></label>
+        <button class="go" id="b-go">Price</button>
+        <p class="hint" id="b-conv-note"></p>
+      </div>
+    </div>
+    <div>
+      <div class="card"><h2>Results</h2><div class="stats" id="b-stats"></div></div>
+      <div class="card">
+        <h2>Price / yield</h2>
+        <div id="b-chart"></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>Clean price</span>
+          <span><i style="background:var(--muted)"></i>Current quote</span></div>
+      </div>
+      <div class="cols" style="grid-template-columns:1fr 1fr">
+        <div class="card"><h2>Terms in force</h2><dl class="terms" id="b-terms"></dl></div>
+        <div class="card"><h2>Risk</h2><dl class="terms" id="b-risk"></dl></div>
+      </div>
+      <div class="card"><h2>Cashflow schedule</h2>
+        <div class="scroll"><table id="b-sched">
+          <thead><tr><th>Accrual start</th><th>Accrual end</th><th>Payment</th>
+            <th>Rate %</th><th>Notional</th><th>Coupon</th></tr></thead>
+          <tbody></tbody></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ─────────────── CURVE ─────────────── -->
+<section class="tab" id="tab-curve">
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>Bootstrap inputs</h2>
+        <label><span>Reference date</span><input type="date" id="c-ref" value="2026-08-03"></label>
+        <label><span>Interpolation scheme</span><select id="c-scheme"></select></label>
+        <label><span>Deposits — days, rate %</span>
+          <input id="c-deps" value="30:4.25, 91:4.30, 182:4.35"></label>
+        <label><span>Par bonds — years, coupon %</span>
+          <input id="c-bonds" value="2:4.40, 3:4.45, 5:4.50, 7:4.55, 10:4.60, 30:4.70"></label>
+        <button class="go" id="c-go">Bootstrap</button>
+        <p class="hint">Par bonds are quoted at 100. The curve is swept to a fixed point,
+          so every scheme reprices its own inputs.</p>
+      </div>
+    </div>
+    <div>
+      <div class="card"><h2>Fit quality</h2><div class="stats" id="c-stats"></div></div>
+      <div class="card">
+        <h2>Zero and forward curves</h2>
+        <div id="c-chart"></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>Zero (continuous)</span>
+          <span><i style="background:var(--good)"></i>1-month forward</span></div>
+      </div>
+      <div class="card"><h2>Pillars</h2>
+        <div class="scroll"><table id="c-table">
+          <thead><tr><th>Date</th><th>Years</th><th>Discount factor</th>
+            <th>Zero cont. %</th><th>Zero s.a. %</th></tr></thead>
+          <tbody></tbody></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ─────────────── OAS ─────────────── -->
+<section class="tab" id="tab-oas">
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>Underlying</h2>
+        <label><span>Reference / settlement</span><input type="date" id="o-ref" value="2026-08-03"></label>
+        <div class="row2">
+          <label><span>Issue</span><input type="date" id="o-issue" value="2026-08-03"></label>
+          <label><span>Maturity</span><input type="date" id="o-maturity" value="2036-08-03"></label>
+        </div>
+        <label><span>Coupon %</span><input type="number" id="o-coupon" value="5.500" step="0.001"></label>
+      </div>
+      <div class="card">
+        <h2>Call schedule</h2>
+        <div class="row2">
+          <label><span>First call</span><input type="date" id="o-first" value="2029-08-03"></label>
+          <label><span>Call price</span><input type="number" id="o-strike" value="100" step="0.01"></label>
+        </div>
+        <label><span>Exercise style</span>
+          <select id="o-style"><option value="bermudan">Bermudan (coupon dates)</option>
+            <option value="american">American (continuous)</option></select></label>
+        <label><span>Market clean price (blank ⇒ OAS = 0)</span>
+          <input type="number" id="o-price" step="0.001" placeholder="model price"></label>
+      </div>
+      <div class="card">
+        <h2>Curve &amp; Hull-White</h2>
+        <div class="row2">
+          <label><span>Flat zero %</span><input type="number" id="o-zero" value="4.500" step="0.01"></label>
+          <label><span>30y slope %</span><input type="number" id="o-slope" value="0.30" step="0.01"></label>
+        </div>
+        <div class="row2">
+          <label><span>Mean reversion a</span><input type="number" id="o-a" value="0.05" step="0.005"></label>
+          <label><span>Vol σ % (normal)</span><input type="number" id="o-vol" value="1.10" step="0.05"></label>
+        </div>
+        <label><span>Lattice steps / year</span><input type="number" id="o-steps" value="12" step="1" min="4" max="52"></label>
+        <button class="go" id="o-go">Value on lattice</button>
+        <p class="hint">Effective duration and convexity recalibrate the lattice at each
+          shifted curve, holding OAS fixed.</p>
+      </div>
+    </div>
+    <div>
+      <div class="card"><h2>Valuation</h2><div class="stats" id="o-stats"></div></div>
+      <div class="card"><h2>Lattice diagnostics</h2><dl class="terms" id="o-diag"></dl></div>
+      <div class="card"><h2>Key rate durations (underlying)</h2>
+        <div id="o-krd"></div>
+        <div class="scroll"><table id="o-krd-table">
+          <thead><tr><th>Pillar</th><th>Duration</th><th>DV01</th></tr></thead>
+          <tbody></tbody></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ─────────────── UZBEKISTAN ─────────────── -->
+<section class="tab" id="tab-uz">
+  <div class="card" style="border-color:var(--accent)">
+    <h2>Why this market has its own tab</h2>
+    <p class="hint" style="margin-top:0">
+      Uzbek treasury bonds (UMFS) do <strong>not</strong> roll their coupon dates in calendar
+      months. They step in fixed <strong>182-day</strong> increments from the value date, and the
+      residual is absorbed by a longer final period. 182 days is exactly 26 weeks, so every
+      regular coupon inherits the value date's weekday and can never fall at a weekend.
+      A month-based schedule agrees on the first two coupons of
+      <span class="pill">28044UMFS</span> and then drifts by up to four days — which would
+      misstate accrued interest on every trade after the second coupon.
+      Nominal is 1,000,000 sum per security and settlement is T+2.
+    </p>
+  </div>
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>Instrument</h2>
+        <label><span>Type</span>
+          <select id="u-type">
+            <option value="bond">Coupon bond (UMFS)</option>
+            <option value="bill">Discount bill (UMFS)</option>
+          </select></label>
+        <div class="row2">
+          <label><span>Value date</span><input type="date" id="u-value" value="2026-06-04"></label>
+          <label><span>Redemption</span><input type="date" id="u-redeem" value="2029-06-03"></label>
+        </div>
+        <label id="u-coupon-wrap"><span>Coupon %</span>
+          <input type="number" id="u-coupon" value="13.000" step="0.001"></label>
+        <label><span>Settlement</span><input type="date" id="u-settle" value="2026-09-15"></label>
+        <label><span>Quote by</span>
+          <select id="u-mode">
+            <option value="curve">Curve (fair value)</option>
+            <option value="yield">Yield</option>
+            <option value="price">Clean price</option>
+          </select></label>
+        <label id="u-yield-wrap" style="display:none"><span>Yield %</span>
+          <input type="number" id="u-yield" value="14.000" step="0.001"></label>
+        <label id="u-price-wrap" style="display:none"><span>Clean price</span>
+          <input type="number" id="u-price" value="96.500" step="0.001"></label>
+      </div>
+      <div class="card">
+        <h2>CBU Nelson-Siegel curve</h2>
+        <p class="hint" style="margin-top:0">
+          The Central Bank publishes these four parameters weekly, on Wednesday by 10:00,
+          fitted to auctions, the overnight rate and its own deposit and REPO auctions.
+          Rates are <strong>continuously compounded</strong>.
+        </p>
+        <div class="row2">
+          <label><span>β₀ level %</span><input type="number" id="u-b0" value="14.500" step="0.01"></label>
+          <label><span>β₁ slope %</span><input type="number" id="u-b1" value="-2.500" step="0.01"></label>
+        </div>
+        <div class="row2">
+          <label><span>β₂ curvature %</span><input type="number" id="u-b2" value="3.000" step="0.01"></label>
+          <label><span>λ decay /yr</span><input type="number" id="u-lam" value="0.600" step="0.01"></label>
+        </div>
+        <button class="go" id="u-go">Value</button>
+      </div>
+    </div>
+    <div>
+      <div class="card"><h2>Valuation</h2><div class="stats" id="u-stats"></div></div>
+      <div class="card">
+        <h2>Government securities yield curve</h2>
+        <div id="u-chart"></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>Zero (continuous)</span>
+          <span><i style="background:var(--good)"></i>Instantaneous forward</span>
+          <span><i style="background:var(--muted)"></i>Par</span></div>
+      </div>
+      <div class="cols" style="grid-template-columns:1fr 1fr">
+        <div class="card"><h2>Curve parameters</h2><dl class="terms" id="u-params"></dl></div>
+        <div class="card"><h2>Curve pillars</h2>
+          <div class="scroll"><table id="u-pillars">
+            <thead><tr><th>Years</th><th>Zero %</th><th>Fwd %</th><th>Par %</th></tr></thead>
+            <tbody></tbody></table></div>
+        </div>
+      </div>
+      <div class="card"><h2>Coupon schedule — 182-day roll</h2>
+        <div class="scroll"><table id="u-sched">
+          <thead><tr><th>Accrual start</th><th>Accrual end</th><th>Days</th>
+            <th>Payment</th><th>Coupon /100</th><th>Coupon (sum)</th></tr></thead>
+          <tbody></tbody></table></div>
+        <p class="hint" id="u-sched-note"></p>
+      </div>
+      <div class="card"><h2>Sources</h2>
+        <dl class="terms">
+          <dt>Instrument terms</dt><dd>CBU auction announcements (fiscal agent)</dd>
+          <dt>Curve methodology</dt><dd>CBU Resolution No. 26/1, 25 July 2024</dd>
+          <dt>Placement venue</dt><dd>JSC Uzbek Republican Currency Exchange</dd>
+          <dt>Accrual day count</dt><dd class="neg">ACT/365F — assumed, not published</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ─────────────── CONVENTIONS ─────────────── -->
+<section class="tab" id="tab-conv">
+  <div class="card"><h2>Market convention bundles</h2>
+    <p class="hint" style="margin-top:0">A bundle is not a default. It is a named
+      description you ask for, and can print next to a term sheet.</p>
+    <div id="conv-cards"></div>
+  </div>
+  <div class="cols" style="grid-template-columns:1fr 1fr">
+    <div class="card"><h2>Day counts</h2><div id="conv-dc"></div></div>
+    <div class="card"><h2>Calendars</h2><div id="conv-cal"></div></div>
+  </div>
+</section>
+</main>
+
+<footer>bondlab — numpy + scipy core, stdlib-only UI. This page computes nothing; every
+number comes from the library.</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const fmt = (x, d = 6) => (x === null || x === undefined || Number.isNaN(x))
+  ? "—" : Number(x).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const sci = (x) => (x === 0 ? "0" : Number(x).toExponential(2));
+
+function showError(message) {
+  $("err").innerHTML = message ? `<div class="err">${escapeHtml(message)}</div>` : "";
+  if (message) window.scrollTo({top: 0, behavior: "smooth"});
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+async function api(route, body) {
+  const response = await fetch(`/api/${route}`, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body || {}),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+/* ---------------- tabs ---------------- */
+document.querySelectorAll("nav button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((b) =>
+      b.setAttribute("aria-selected", String(b === btn)));
+    document.querySelectorAll(".tab").forEach((t) =>
+      t.classList.toggle("active", t.id === `tab-${btn.dataset.tab}`));
+    showError("");
+  });
+});
+$("b-mode").addEventListener("change", () => {
+  const byYield = $("b-mode").value === "yield";
+  $("b-yield-wrap").style.display = byYield ? "" : "none";
+  $("b-price-wrap").style.display = byYield ? "none" : "";
+});
+
+/* ---------------- charts ---------------- */
+function lineChart(target, series, xLabel, yLabel, marker) {
+  const W = 640, H = 240, L = 52, R = 14, T = 12, B = 34;
+  const all = series.flatMap((s) => s.points);
+  if (!all.length) { target.innerHTML = ""; return; }
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs);
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = (y1 - y0) * 0.08 || 0.5;
+  y0 -= pad; y1 += pad;
+  if (x1 === x0) x1 = x0 + 1;
+  const sx = (v) => L + (v - x0) / (x1 - x0) * (W - L - R);
+  const sy = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = y0 + (y1 - y0) * i / 4, y = sy(v);
+    svg += `<line class="gridline" x1="${L}" y1="${y}" x2="${W - R}" y2="${y}"/>`;
+    svg += `<text class="axis-label" x="${L - 6}" y="${y + 3}" text-anchor="end">${v.toFixed(2)}</text>`;
+  }
+  for (let i = 0; i <= 5; i++) {
+    const v = x0 + (x1 - x0) * i / 5, x = sx(v);
+    svg += `<text class="axis-label" x="${x}" y="${H - B + 16}" text-anchor="middle">${v.toFixed(2)}</text>`;
+  }
+  svg += `<line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/>`;
+  svg += `<line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${H - B}"/>`;
+  for (const s of series) {
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${sx(p[0]).toFixed(2)},${sy(p[1]).toFixed(2)}`).join("");
+    svg += `<path class="series${s.alt ? " alt" : ""}" d="${d}"/>`;
+  }
+  if (marker) {
+    svg += `<circle class="marker" cx="${sx(marker[0])}" cy="${sy(marker[1])}" r="4"/>`;
+    svg += `<line class="gridline" x1="${sx(marker[0])}" y1="${T}" x2="${sx(marker[0])}" y2="${H - B}" stroke-dasharray="3 3"/>`;
+  }
+  svg += `<text class="axis-label" x="${(L + W - R) / 2}" y="${H - 2}" text-anchor="middle">${xLabel}</text>`;
+  svg += `<text class="axis-label" transform="translate(11,${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">${yLabel}</text>`;
+  target.innerHTML = svg + "</svg>";
+}
+
+function barChart(target, labels, values) {
+  const W = 640, H = 190, L = 52, R = 14, T = 12, B = 46;
+  if (!values.length) { target.innerHTML = ""; return; }
+  const max = Math.max(...values, 0.0001), min = Math.min(...values, 0);
+  const sy = (v) => T + (1 - (v - min) / (max - min || 1)) * (H - T - B);
+  const bw = (W - L - R) / values.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
+  svg += `<line class="axis" x1="${L}" y1="${sy(0)}" x2="${W - R}" y2="${sy(0)}"/>`;
+  values.forEach((v, i) => {
+    const x = L + i * bw + bw * 0.18, w = bw * 0.64;
+    const y = Math.min(sy(v), sy(0)), h = Math.abs(sy(v) - sy(0));
+    svg += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(h, 1).toFixed(1)}" fill="var(--accent)" rx="2"/>`;
+    svg += `<text class="axis-label" x="${(x + w / 2).toFixed(1)}" y="${H - B + 14}" text-anchor="end" transform="rotate(-40 ${(x + w / 2).toFixed(1)} ${H - B + 14})">${labels[i]}</text>`;
+  });
+  target.innerHTML = svg + "</svg>";
+}
+
+/* ---------------- reference data ---------------- */
+let REFERENCE = null;
+async function loadReference() {
+  REFERENCE = await api("reference");
+  const market = $("b-market");
+  market.innerHTML = REFERENCE.markets
+    .map((m) => `<option value="${m.code}">${escapeHtml(m.name)} (${m.currency})</option>`).join("");
+  $("c-scheme").innerHTML = REFERENCE.schemes
+    .map((s) => `<option${s === "MonotoneConvex" ? " selected" : ""}>${s}</option>`).join("");
+  renderConventions();
+  updateConventionNote();
+}
+function updateConventionNote() {
+  const m = REFERENCE.markets.find((x) => x.code === $("b-market").value);
+  if (m) $("b-conv-note").textContent =
+    `${m.dayCount} · ${m.frequency.toLowerCase()} · ${m.calendar} · T+${m.settlementDays}`
+    + (m.exDividendDays ? ` · ex-div ${m.exDividendDays}bd` : "");
+}
+$("b-market").addEventListener("change", updateConventionNote);
+
+function renderConventions() {
+  $("conv-cards").innerHTML = REFERENCE.markets.map((m) => `
+    <div style="margin-bottom:18px">
+      <div style="font-weight:600;margin-bottom:6px">${escapeHtml(m.name)}
+        <span class="pill">${m.code}</span></div>
+      <dl class="terms">${m.describe.map(([k, v]) =>
+        `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+    </div>`).join("");
+  $("conv-dc").innerHTML = `<dl class="terms">` + REFERENCE.dayCounts
+    .map((d) => `<dt>${escapeHtml(d)}</dt><dd>✓</dd>`).join("") + `</dl>`;
+  $("conv-cal").innerHTML = `<dl class="terms">` + REFERENCE.calendars
+    .map((d) => `<dt>${escapeHtml(d)}</dt><dd>✓</dd>`).join("") + `</dl>`;
+}
+
+/* ---------------- bond tab ---------------- */
+async function priceBond() {
+  const byYield = $("b-mode").value === "yield";
+  const body = {
+    bond: {
+      market: $("b-market").value,
+      issueDate: $("b-issue").value,
+      maturityDate: $("b-maturity").value,
+      couponRate: Number($("b-coupon").value),
+      redemption: Number($("b-redemption").value),
+      firstCouponDate: $("b-first").value || null,
+    },
+    settlement: $("b-settle").value,
+    yieldConvention: $("b-conv").value,
+  };
+  if (byYield) body.yieldPercent = Number($("b-yield").value);
+  else body.cleanPrice = Number($("b-price").value);
+
+  const r = await api("price", body);
+  if (byYield) $("b-price").value = r.cleanPrice.toFixed(6);
+  else $("b-yield").value = r.yieldPercent.toFixed(6);
+
+  const exdiv = r.isExDividend ? '<span class="pill exdiv">ex-div</span>' : "";
+  $("b-stats").innerHTML = `
+    <div class="stat hero"><div class="k">Clean price</div><div class="v">${fmt(r.cleanPrice)}</div></div>
+    <div class="stat hero"><div class="k">Yield</div><div class="v">${fmt(r.yieldPercent, 5)}%</div>
+      <div class="s">${escapeHtml(r.conventionDescription)}</div></div>
+    <div class="stat"><div class="k">Accrued ${exdiv}</div>
+      <div class="v ${r.accruedInterest < 0 ? "neg" : ""}">${fmt(r.accruedInterest)}</div></div>
+    <div class="stat"><div class="k">Dirty price</div><div class="v">${fmt(r.dirtyPrice)}</div></div>
+    <div class="stat"><div class="k">Mod. duration</div><div class="v">${fmt(r.modifiedDuration, 4)}</div>
+      <div class="s">years</div></div>
+    <div class="stat"><div class="k">DV01</div><div class="v">${fmt(r.dv01)}</div>
+      <div class="s">per 100 face</div></div>`;
+
+  $("b-terms").innerHTML = r.terms
+    .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+  $("b-risk").innerHTML = [
+    ["Macaulay duration", fmt(r.macaulayDuration, 6) + " y"],
+    ["Modified duration", fmt(r.modifiedDuration, 6) + " y"],
+    ["Convexity", fmt(r.convexity, 4)],
+    ["DV01", fmt(r.dv01, 8)],
+    ["PV01", fmt(r.pv01, 8)],
+    ["Current yield", fmt(r.currentYieldPercent, 5) + " %"],
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+
+  $("b-sched").tBodies[0].innerHTML = r.schedule.map((p) => `
+    <tr class="${p.isPast ? "past" : ""}">
+      <td>${p.accrualStart}</td><td>${p.accrualEnd}${p.isStub ? '<span class="pill stub">stub</span>' : ""}</td>
+      <td>${p.paymentDate}</td><td>${fmt(p.rate, 4)}</td>
+      <td>${fmt(p.notional, 2)}</td><td>${fmt(p.coupon, 6)}</td></tr>`).join("");
+
+  lineChart($("b-chart"),
+    [{points: r.priceYieldCurve.map((p) => [p.yieldPercent, p.cleanPrice])}],
+    "yield %", "clean price", [r.yieldPercent, r.cleanPrice]);
+}
+
+/* ---------------- curve tab ---------------- */
+function parsePairs(text) {
+  return text.split(",").map((s) => s.trim()).filter(Boolean).map((s) => {
+    const [a, b] = s.split(":").map((x) => x.trim());
+    return [Number(a), Number(b)];
+  }).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+}
+function addDays(iso, days) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+function addYears(iso, years) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCFullYear(d.getUTCFullYear() + years);
+  return d.toISOString().slice(0, 10);
+}
+
+async function buildCurve() {
+  const ref = $("c-ref").value;
+  const body = {
+    referenceDate: ref,
+    scheme: $("c-scheme").value,
+    deposits: parsePairs($("c-deps").value)
+      .map(([days, rate]) => ({maturityDate: addDays(ref, days), rate})),
+    bonds: parsePairs($("c-bonds").value)
+      .map(([years, coupon]) => ({maturityDate: addYears(ref, years), couponRate: coupon, cleanPrice: 100})),
+  };
+  const r = await api("curve", body);
+  const last = r.pillars[r.pillars.length - 1];
+  $("c-stats").innerHTML = `
+    <div class="stat hero"><div class="k">Max reprice error</div><div class="v">${sci(r.repriceError)}</div>
+      <div class="s">absolute, per 100</div></div>
+    <div class="stat"><div class="k">Scheme</div><div class="v" style="font-size:14px">${escapeHtml(r.scheme)}</div></div>
+    <div class="stat"><div class="k">Pillars</div><div class="v">${r.pillars.length}</div></div>
+    <div class="stat"><div class="k">Longest zero</div><div class="v">${fmt(last.zeroContinuous, 4)}%</div>
+      <div class="s">${fmt(last.years, 2)}y continuous</div></div>`;
+
+  lineChart($("c-chart"), [
+    {points: r.samples.map((s) => [s.years, s.zeroPercent])},
+    {points: r.samples.map((s) => [s.years, s.forwardPercent]), alt: true},
+  ], "years", "rate %");
+
+  $("c-table").tBodies[0].innerHTML = r.pillars.map((p) => `
+    <tr><td>${p.date}</td><td>${fmt(p.years, 4)}</td><td>${fmt(p.discountFactor, 10)}</td>
+      <td>${fmt(p.zeroContinuous, 6)}</td><td>${fmt(p.zeroSemiannual, 6)}</td></tr>`).join("");
+}
+
+/* ---------------- OAS tab ---------------- */
+async function valueCallable() {
+  const price = $("o-price").value;
+  const r = await api("oas", {
+    referenceDate: $("o-ref").value,
+    bond: {
+      market: "UST",
+      issueDate: $("o-issue").value,
+      maturityDate: $("o-maturity").value,
+      couponRate: Number($("o-coupon").value),
+    },
+    firstCallDate: $("o-first").value,
+    callPrice: Number($("o-strike").value),
+    exerciseStyle: $("o-style").value,
+    marketCleanPrice: price === "" ? null : Number(price),
+    flatZeroPercent: Number($("o-zero").value),
+    slopePercent: Number($("o-slope").value),
+    meanReversion: Number($("o-a").value),
+    volatilityPercent: Number($("o-vol").value),
+    stepsPerYear: Number($("o-steps").value),
+  });
+
+  $("o-stats").innerHTML = `
+    <div class="stat hero"><div class="k">OAS</div><div class="v">${fmt(r.oasBasisPoints, 2)}</div>
+      <div class="s">basis points</div></div>
+    <div class="stat hero"><div class="k">Clean price</div><div class="v">${fmt(r.cleanPrice, 5)}</div></div>
+    <div class="stat"><div class="k">Option value</div><div class="v">${fmt(r.optionValue, 5)}</div>
+      <div class="s">option-free ${fmt(r.optionFreeCleanPrice, 4)}</div></div>
+    <div class="stat"><div class="k">Exercise prob.</div><div class="v">${fmt(r.exerciseProbability * 100, 2)}%</div>
+      <div class="s">risk-neutral, first passage</div></div>
+    <div class="stat"><div class="k">Effective duration</div><div class="v">${fmt(r.effectiveDuration, 4)}</div>
+      <div class="s">years · ${r.effectiveDurationBumpBp}bp bump · OAS held</div></div>
+    <div class="stat"><div class="k">Effective convexity</div>
+      <div class="v ${r.effectiveConvexity < 0 ? "neg" : ""}">${fmt(r.effectiveConvexity, 2)}</div>
+      <div class="s">${r.effectiveConvexityBumpBp}bp bump (1bp is unusable here)</div></div>`;
+
+  $("o-diag").innerHTML = [
+    ["Lattice slices", String(r.latticeSlices)],
+    ["Widest slice", `${r.latticeMaxNodes} nodes`],
+    ["Curve calibration error", sci(r.calibrationError)],
+    ["Z-spread (option-free)", `${fmt(r.zSpreadBasisPoints, 2)} bp`],
+    ["Dirty price", fmt(r.dirtyPrice, 6)],
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+
+  barChart($("o-krd"), r.keyRates.map((k) => k.date.slice(0, 7)),
+    r.keyRates.map((k) => k.duration));
+  $("o-krd-table").tBodies[0].innerHTML = r.keyRates.map((k) =>
+    `<tr><td>${k.date}</td><td>${fmt(k.duration, 6)}</td><td>${fmt(k.dv01, 8)}</td></tr>`).join("");
+}
+
+/* ---------------- Uzbekistan tab ---------------- */
+function uzToggleInputs() {
+  const mode = $("u-mode").value;
+  $("u-yield-wrap").style.display = mode === "yield" ? "" : "none";
+  $("u-price-wrap").style.display = mode === "price" ? "" : "none";
+  $("u-coupon-wrap").style.display = $("u-type").value === "bill" ? "none" : "";
+}
+$("u-mode").addEventListener("change", uzToggleInputs);
+$("u-type").addEventListener("change", uzToggleInputs);
+
+async function valueUzbekistan() {
+  const type = $("u-type").value;
+  const mode = $("u-mode").value;
+  const body = {
+    instrument: type,
+    valueDate: $("u-value").value,
+    redemptionDate: $("u-redeem").value,
+    settlement: $("u-settle").value,
+    couponRate: Number($("u-coupon").value),
+    curve: {
+      beta0: Number($("u-b0").value), beta1: Number($("u-b1").value),
+      beta2: Number($("u-b2").value), decay: Number($("u-lam").value),
+    },
+  };
+  if (mode === "yield") body.yieldPercent = Number($("u-yield").value);
+  if (mode === "price") body.cleanPrice = Number($("u-price").value);
+  if (type === "bill" && mode === "curve") body.yieldPercent = Number($("u-yield").value) || 12.8;
+
+  const r = await api("uzbekistan", body);
+  $("u-yield").value = r.yieldPercent.toFixed(6);
+  $("u-price").value = r.cleanPrice.toFixed(6);
+
+  const sum = (x) => Number(x).toLocaleString("en-US", {maximumFractionDigits: 0});
+  const rich = type === "bond"
+    ? `<div class="stat"><div class="k">Z-spread vs CBU curve</div>
+         <div class="v ${r.zSpreadBasisPoints < 0 ? "neg" : ""}">${fmt(r.zSpreadBasisPoints, 2)}</div>
+         <div class="s">bp · curve px ${fmt(r.curveCleanPrice, 4)}</div></div>
+       <div class="stat"><div class="k">Mod. duration</div><div class="v">${fmt(r.modifiedDuration, 4)}</div>
+         <div class="s">years · DV01 ${fmt(r.dv01, 6)}</div></div>`
+    : `<div class="stat"><div class="k">Discount from par</div>
+         <div class="v">${sum(r.discountFromParSum)}</div><div class="s">sum</div></div>
+       <div class="stat"><div class="k">Days to redemption</div>
+         <div class="v">${r.daysToRedemption}</div><div class="s">tenor ${r.tenorDays}d</div></div>`;
+
+  $("u-stats").innerHTML = `
+    <div class="stat hero"><div class="k">Clean price</div><div class="v">${fmt(r.cleanPrice, 5)}</div>
+      <div class="s">${sum(r.priceInSum)} sum / security</div></div>
+    <div class="stat hero"><div class="k">Yield</div><div class="v">${fmt(r.yieldPercent, 4)}%</div>
+      <div class="s">${escapeHtml(r.conventionDescription || "simple, ACT/365")}</div></div>
+    <div class="stat"><div class="k">Accrued</div><div class="v">${fmt(r.accruedInterest, 6)}</div></div>
+    <div class="stat"><div class="k">Dirty price</div><div class="v">${fmt(r.dirtyPrice, 5)}</div></div>
+    ${rich}`;
+
+  $("u-params").innerHTML = r.curveParameters
+    .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+  $("u-pillars").tBodies[0].innerHTML = r.curvePillars.map((p) =>
+    `<tr><td>${fmt(p.years, 2)}</td><td>${fmt(p.zeroPercent, 4)}</td>
+      <td>${fmt(p.forwardPercent, 4)}</td><td>${fmt(p.parPercent, 4)}</td></tr>`).join("");
+
+  lineChart($("u-chart"), [
+    {points: r.curveSamples.map((s) => [s.years, s.zeroPercent])},
+    {points: r.curveSamples.map((s) => [s.years, s.forwardPercent]), alt: true},
+  ], "years", "rate %");
+
+  $("u-sched").tBodies[0].innerHTML = r.schedule.map((p) => `
+    <tr class="${p.isPast ? "past" : ""}">
+      <td>${p.accrualStart}</td><td>${p.accrualEnd}${p.isStub ? '<span class="pill stub">residual</span>' : ""}</td>
+      <td>${p.days}</td><td>${p.paymentDate}</td>
+      <td>${fmt(p.coupon, 6)}</td><td>${sum(p.couponSum)}</td></tr>`).join("");
+  const regular = r.schedule.filter((p) => !p.isStub).length;
+  $("u-sched-note").textContent = type === "bond"
+    ? `${regular} regular ${r.couponPeriodDays}-day periods and ${r.schedule.length - regular} residual; `
+      + `nominal ${sum(r.nominalSum)} sum, settlement T+${r.settlementDays}.`
+    : `Single payment at redemption; nominal ${sum(r.nominalSum)} sum, settlement T+${r.settlementDays}.`;
+}
+
+/* ---------------- wiring ---------------- */
+function wire(button, fn) {
+  $(button).addEventListener("click", async () => {
+    const el = $(button);
+    el.disabled = true;
+    const label = el.textContent;
+    el.textContent = "Working…";
+    showError("");
+    try { await fn(); } catch (e) { showError(e.message); }
+    finally { el.disabled = false; el.textContent = label; }
+  });
+}
+wire("b-go", priceBond);
+wire("c-go", buildCurve);
+wire("o-go", valueCallable);
+wire("u-go", valueUzbekistan);
+
+(async () => {
+  try {
+    await loadReference();
+    await priceBond();
+    await buildCurve();
+  } catch (e) { showError(e.message); }
+})();
+</script>
+</body>
+</html>
