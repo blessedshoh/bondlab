@@ -57,6 +57,13 @@ from bondlab.markets.uzbekistan import (
     uz_treasury_bond,
     uz_yield_convention,
 )
+from bondlab.models.convertible import (
+    ConvertibleMarket,
+    ConvertibleNode,
+    ConvertibleTerms,
+    ConvertibleValuation,
+    value_convertible,
+)
 from bondlab.models.hull_white import HullWhite1F
 from bondlab.models.kwf_tree import (
     RateTree,
@@ -160,6 +167,10 @@ __all__ = [
     "CashflowKind",
     "CashflowLeg",
     "Compounding",
+    "ConvertibleMarket",
+    "ConvertibleNode",
+    "ConvertibleTerms",
+    "ConvertibleValuation",
     "CouponPeriod",
     "DateGeneration",
     "DayCount",
@@ -246,6 +257,7 @@ __all__ = [
     "uz_treasury_bill",
     "uz_treasury_bond",
     "uz_yield_convention",
+    "value_convertible",
     "value_on_tree",
     "yield_from_clean_price",
     "yield_from_dirty_price",
