@@ -37,6 +37,26 @@ There is also a calculator UI:
 python -m bondlab.ui
 ```
 
+bondlab is also the engine behind the **fixed income lab** at
+[bonds.blessedshoh.dev](https://bonds.blessedshoh.dev): the day's Treasury curve, a bond
+pricer with key-rate durations, DV01 and key-rate hedging, and the models from my fixed
+income derivatives course, each checked against the original workbook.
+
+## Learn it
+
+| Walkthrough | Then try |
+|---|---|
+| `walkthroughs/01_bond_maths.ipynb`: price as discounted cash flows, the coupon and maturity effects, pull to par, duration, convexity and the tangent | `exercises/bond_maths.py` |
+| `walkthroughs/02_curves_and_key_rate_risk.ipynb`: bootstrapping, interpolation and forwards, Nelson-Siegel, key-rate durations, DV01 and key-rate hedges | `exercises/curves.py` |
+
+Each walkthrough works the maths by hand, checks it against bondlab, and ends with five
+check-yourself questions. Each exercise is a file of blank functions; its tests compare
+your answers with bondlab on the workbook's cases and on random inputs:
+
+```bash
+.venv/Scripts/python -m pytest exercises/test_bond_maths.py
+```
+
 ---
 
 ## What it does
@@ -53,6 +73,9 @@ python -m bondlab.ui
 | Curves (parametric) | Nelson-Siegel in the Diebold-Li form, with fitting — the model the Central Bank of Uzbekistan publishes its official curve in |
 | Uzbekistan | Dedicated module for UMFS bonds and bills: the 182-day coupon roll, T+2, 1,000,000 sum nominal, and the CBU yield curve |
 | Bumped risk | Key rate durations, parallel and non-parallel scenario shocks |
+| Hedging | DV01 hedge, key-rate hedge (one instrument per pillar, singular systems refused), residual key-rate risk |
+| Treasury data | Parser for the Treasury's daily par yield CSVs (every format since 1990) and curve construction from one day |
+| Coursework models | Kalotay-Williams-Fabozzi rate tree for callable and putable bonds, Cox-Ross-Rubinstein convertible bond tree, textbook pricing, duration, tangent and bootstrapping, all tested against the original workbooks |
 
 ## Supported conventions
 

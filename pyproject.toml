@@ -129,6 +129,10 @@ extend-immutable-calls = ["datetime.date"]
     "INP001",
 ]
 "examples/**/*.py" = ["D", "INP001", "T201"]
+# Exercises: blank functions for a reader to fill in, and their checks against the engine.
+"exercises/**/*.py" = ["S101", "PLR2004", "D103", "EM101"]
+# Walkthroughs: teaching notebooks that print results and keep helpers short.
+"walkthroughs/*.ipynb" = ["ANN", "D", "T201", "E501", "PLR2004", "B905", "C408"]
 "src/bondlab/ui/*.py" = ["S104"]
 
 [tool.ruff.format]
