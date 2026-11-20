@@ -149,3 +149,51 @@ def test_bad_inputs_are_named() -> None:
             put_price=100.0,
             first_exercise_year=1,
         )
+
+
+REALISTIC_CURVES = (
+    (0.035, 0.037, 0.039, 0.041, 0.043),
+    (0.0462, 0.0480, 0.0484, 0.0487, 0.0489, 0.0492, 0.0496),
+    (0.0462, 0.0480, 0.0484, 0.0487, 0.0489, 0.0492, 0.0496, 0.0500, 0.0503, 0.0507),
+)
+
+
+@pytest.mark.parametrize("volatility", [0.05, 0.10, 0.20])
+@pytest.mark.parametrize("par", REALISTIC_CURVES, ids=["5y", "7y", "10y"])
+def test_calibration_on_realistic_curves(par: tuple[float, ...], volatility: float) -> None:
+    # A spurious root with a negative lowest rate also reprices the par bond, so the
+    # rates themselves and the callable's value are what this checks.
+    tree = calibrate_rate_tree(par, volatility=volatility)
+    assert all(rate > 0.0 for rate in tree.lowest_rates), tree.lowest_rates
+    for k, coupon in enumerate(par):
+        straight = value_on_tree(
+            tree,
+            face=100.0,
+            coupon_rate=coupon,
+            years=k + 1,
+            call_price=None,
+            put_price=None,
+            first_exercise_year=1,
+        )
+        assert straight.value == pytest.approx(100.0, abs=1e-9)
+    callable_ = value_on_tree(
+        tree,
+        face=100.0,
+        coupon_rate=0.04,
+        years=len(par),
+        call_price=100.0,
+        put_price=None,
+        first_exercise_year=1,
+    )
+    assert 0.0 < callable_.value <= callable_.straight_value
+
+
+def test_calibration_refuses_non_positive_par_yields() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        calibrate_rate_tree((0.03, 0.0, 0.04), volatility=0.10)
+
+
+def test_a_tree_whose_top_node_falls_below_minus_100_percent_is_refused() -> None:
+    # Level 1's lowest rate is above -100%, but its upper node, -0.5 e^(2 x 0.5), is not.
+    with pytest.raises(ValueError, match="-100%"):
+        RateTree(volatility=0.5, lowest_rates=(0.03, -0.5))

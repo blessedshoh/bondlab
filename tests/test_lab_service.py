@@ -6,6 +6,7 @@ answer for the same inputs exactly, and the workbook's value within its toleranc
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -303,3 +304,81 @@ def test_convertible_route_matches_the_workbook() -> None:
     assert _num(out["value"]) == pytest.approx(1504.0110866921, abs=1e-8)
     today = _map(_list(_list(out["nodes"])[0])[0])
     assert today["converts"] is False
+
+
+CONVERTIBLE = {
+    "face": 1000,
+    "coupon": 10,
+    "conversionRatio": 15,
+    "years": 3,
+    "couponOnConversion": True,
+    "stockPrice": 100,
+    "volatility": 20,
+    "rate": 5,
+    "dividendYield": 9,
+}
+
+
+def test_oversized_requests_are_refused_before_any_work() -> None:
+    # Each would otherwise hold the shared API's one CPU for seconds and answer in megabytes.
+    with pytest.raises(PayloadError, match=r"years.*between 1 and 100"):
+        handle("convertible", {**CONVERTIBLE, "years": 3000})
+    with pytest.raises(PayloadError, match=r"lowestRates.*30"):
+        handle(
+            "rate-tree",
+            {
+                "volatility": 10,
+                "lowestRates": [3.0] * 31,
+                "face": 100,
+                "coupon": 4,
+                "years": 3,
+                "option": "none",
+                "firstExerciseYear": 1,
+            },
+        )
+    with pytest.raises(PayloadError, match="years"):
+        handle(
+            "basics",
+            {"model": "time-path", "face": 100, "lowCoupon": 4, "highCoupon": 12, "years": 1000}
+            | {"frequency": 1, "ytm": 8},
+        )
+
+
+def test_non_finite_and_out_of_range_numbers_are_refused() -> None:
+    with pytest.raises(PayloadError, match="face"):
+        handle("convertible", {**CONVERTIBLE, "face": float("nan")})
+    with pytest.raises(PayloadError, match="volatility"):
+        handle("convertible", {**CONVERTIBLE, "volatility": 1e5})
+    with pytest.raises(PayloadError, match="coupon"):
+        handle(
+            "basics",
+            {"model": "price", "face": 100, "coupon": -1, "years": 5} | {"frequency": 1, "ytm": 5},
+        )
+    with pytest.raises(PayloadError, match="10 Yr"):
+        handle("treasury-curve", {**CURVE_INPUT, "yields": {"10 Yr": float("inf")}})
+
+
+def test_a_price_no_yield_can_reach_is_a_422_not_a_crash() -> None:
+    # A bond a week from maturity at 90 needs a yield the solver cannot bracket.
+    with pytest.raises(
+        PayloadError, match=r"no yield or spread in range gives a clean price of 90"
+    ):
+        handle(
+            "bond",
+            {
+                "curve": CURVE_INPUT,
+                "bond": {**TEN_YEAR, "maturity": "2026-11-25"},
+                "mode": "price",
+                "cleanPrice": 90,
+            },
+        )
+
+
+def test_nelson_siegel_overlay_is_on_the_zero_line_basis() -> None:
+    # The chart's zero line is semiannually compounded; the overlay must be too, or the
+    # compounding gap (about 6 bp at 5%) reads as fitting error.
+    out = handle("treasury-curve", CURVE_INPUT)
+    for point in _list(_map(out["nelsonSiegel"])["grid"]):
+        row = _map(point)
+        continuous = _num(row["zeroContinuous"]) / 100.0
+        assert _num(row["zero"]) == pytest.approx(200.0 * (math.exp(continuous / 2.0) - 1.0))

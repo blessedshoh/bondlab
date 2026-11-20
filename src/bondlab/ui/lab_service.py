@@ -12,6 +12,7 @@ Rates, yields, coupons and volatilities travel as **percent**; spreads as basis 
 from __future__ import annotations
 
 import calendar
+import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 
@@ -39,6 +40,7 @@ from bondlab.instruments.fixed_rate_bond import FixedRateBond
 from bondlab.models.convertible import ConvertibleMarket, ConvertibleTerms, value_convertible
 from bondlab.models.kwf_tree import RateTree, calibrate_rate_tree, value_on_tree
 from bondlab.pricing.curve_pricing import cashflow_table, clean_price_from_curve_with_spread
+from bondlab.pricing.solvers import SolverFailure
 from bondlab.pricing.spreads import z_spread
 from bondlab.pricing.textbook import (
     bootstrap_textbook,
@@ -87,13 +89,104 @@ def _pct(value: float) -> float:
 
 
 def _engine(call: Callable[[], Mapping[str, object]]) -> Mapping[str, object]:
-    """Run a route body, turning the core's actionable ValueErrors into PayloadErrors."""
+    """Run a route body, turning every failure the inputs can cause into a PayloadError.
+
+    The core's ValueErrors are already actionable. A solver that cannot bracket a root, or
+    arithmetic that overflows, also comes from the inputs, so it is reported the same way
+    rather than escaping as a server error.
+    """
     try:
         return call()
     except PayloadError:
         raise
     except ValueError as error:
         raise PayloadError(str(error)) from error
+    except SolverFailure as error:
+        msg = f"no answer for these inputs: {error}"
+        raise PayloadError(msg) from error
+    except ArithmeticError as error:
+        msg = f"these inputs are out of the range the model can compute: {error}"
+        raise PayloadError(msg) from error
+
+
+# Every number a lab route reads, with the range it may take, in the units it crosses the
+# wire in (rates and volatilities in percent, spreads in bp). The ranges keep each request
+# to well under a second of CPU and a small answer on a shared one-CPU API.
+_LIMITS: Mapping[str, tuple[float, float]] = {
+    "face": (0.01, 1e9),
+    "faceAmount": (1.0, 1e10),
+    "coupon": (0.0, 50.0),
+    "lowCoupon": (0.0, 50.0),
+    "highCoupon": (0.0, 50.0),
+    "ytm": (-5.0, 50.0),
+    "newYtm": (-5.0, 50.0),
+    "yield": (-5.0, 50.0),
+    "cleanPrice": (0.01, 1000.0),
+    "spreadBp": (-1000.0, 5000.0),
+    "shift": (-10.0, 10.0),
+    "volatility": (0.0, 200.0),
+    "strike": (1e-6, 1e9),
+    "conversionRatio": (1e-6, 1e6),
+    "stockPrice": (1e-6, 1e7),
+    "rate": (-5.0, 50.0),
+    "dividendYield": (0.0, 50.0),
+    "years": (1, 100),
+    "shortYears": (1, 100),
+    "longYears": (1, 100),
+    "frequency": (1, 12),
+    "billPeriods": (0, 30),
+    "firstExerciseYear": (1, 100),
+    "yearOfChange": (0, 99),
+}
+_MAX_ENTRIES: Mapping[str, int] = {"parYields": 30, "lowestRates": 30, "hedgeTenors": 14}
+_RATE_RANGE = (-5.0, 50.0)  # a par yield, curve yield or tree rate, in percent
+
+
+def _check(name: str, value: float) -> float:
+    low, high = _LIMITS[name]
+    if not low <= value <= high:
+        msg = f"{name} must be between {low:g} and {high:g}; received {value:g}"
+        raise PayloadError(msg)
+    return value
+
+
+def _num(payload: Mapping[str, object], name: str) -> float:
+    return _check(name, field_float(payload, name))
+
+
+def _opt_num(payload: Mapping[str, object], name: str) -> float | None:
+    value = optional_float(payload, name)
+    return None if value is None else _check(name, value)
+
+
+def _whole(payload: Mapping[str, object], name: str) -> int:
+    raw = payload.get(name)
+    if isinstance(raw, float) and not math.isfinite(raw):
+        msg = f"field {name!r} must be a finite integer; received {raw!r}"
+        raise PayloadError(msg)
+    value = field_int(payload, name)
+    _check(name, value)
+    return value
+
+
+def _list(payload: Mapping[str, object], name: str) -> Sequence[object]:
+    values = field_sequence(payload, name)
+    if len(values) > _MAX_ENTRIES[name]:
+        msg = f"{name} may hold at most {_MAX_ENTRIES[name]} entries; received {len(values)}"
+        raise PayloadError(msg)
+    return values
+
+
+def _rate(value: object, what: str) -> float:
+    """Return one rate in percent from a list or map, checked to be a finite number in range."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        msg = f"{what} must be a finite number in percent; received {value!r}"
+        raise PayloadError(msg)
+    low, high = _RATE_RANGE
+    if not low <= value <= high:
+        msg = f"{what} must be between {low:g}% and {high:g}%; received {value:g}"
+        raise PayloadError(msg)
+    return float(value)
 
 
 # ---------------------------------------------------------------------------
@@ -108,10 +201,7 @@ def _treasury_day(spec: Mapping[str, object]) -> TreasuryDay:
         if label not in TENORS:
             msg = f"unknown maturity {label!r}; known: {list(TENORS)}"
             raise PayloadError(msg)
-        if not isinstance(value, int | float) or isinstance(value, bool):
-            msg = f"yield for {label} must be a number in percent; received {value!r}"
-            raise PayloadError(msg)
-        yields[TENORS[label]] = _pct(float(value))
+        yields[TENORS[label]] = _pct(_rate(value, f"yield for {label}"))
     return TreasuryDay(day=field_date(spec, "day"), yields=yields)
 
 
@@ -198,7 +288,15 @@ def _treasury_curve_route(payload: Mapping[str, object]) -> Mapping[str, object]
             "beta1": nelson.beta1 * 100.0,
             "beta2": nelson.beta2 * 100.0,
             "decay": nelson.decay,
-            "grid": [{"years": t, "zeroContinuous": nelson.zero_rate(t) * 100.0} for t in ns_times],
+            # "zero" is on the chart's semiannual basis, the same as the bootstrapped zero line.
+            "grid": [
+                {
+                    "years": t,
+                    "zero": 2.0 * (math.exp(nelson.zero_rate(t) / 2.0) - 1.0) * 100.0,
+                    "zeroContinuous": nelson.zero_rate(t) * 100.0,
+                }
+                for t in ns_times
+            ],
         },
     }
 
@@ -216,12 +314,12 @@ def _position_bond(spec: Mapping[str, object], curve_day: date) -> tuple[FixedRa
     maturity = field_date(spec, "maturity")
     market = MARKETS[preset]
     trial = market.build(
-        issue_date=curve_day, maturity_date=maturity, coupon_rate=_pct(field_float(spec, "coupon"))
+        issue_date=curve_day, maturity_date=maturity, coupon_rate=_pct(_num(spec, "coupon"))
     )
     settlement = trial.settlement_date(curve_day)
     issue = _issue_for(maturity, settlement)
     bond = market.build(
-        issue_date=issue, maturity_date=maturity, coupon_rate=_pct(field_float(spec, "coupon"))
+        issue_date=issue, maturity_date=maturity, coupon_rate=_pct(_num(spec, "coupon"))
     )
     return bond, settlement
 
@@ -279,23 +377,30 @@ def _bond_route(payload: Mapping[str, object]) -> Mapping[str, object]:
     convention = YieldConvention.street(_SEMI)
     mode = field_str(payload, "mode")
     if mode == "curve":
-        spread = field_float(payload, "spreadBp") / 10_000.0
+        spread = _num(payload, "spreadBp") / 10_000.0
         clean = clean_price_from_curve_with_spread(
             bond, curve, settlement, spread, compounding=Compounding.COMPOUNDED, frequency=_SEMI
         )
         ytm = yield_from_clean_price(bond, settlement, clean, convention)
     elif mode == "yield":
-        ytm = _pct(field_float(payload, "yield"))
+        ytm = _pct(_num(payload, "yield"))
         clean = clean_price_from_yield(bond, settlement, ytm, convention)
         spread = z_spread(
             bond, curve, settlement, clean, compounding=Compounding.COMPOUNDED, frequency=_SEMI
         )
     elif mode == "price":
-        clean = field_float(payload, "cleanPrice")
-        ytm = yield_from_clean_price(bond, settlement, clean, convention)
-        spread = z_spread(
-            bond, curve, settlement, clean, compounding=Compounding.COMPOUNDED, frequency=_SEMI
-        )
+        clean = _num(payload, "cleanPrice")
+        try:
+            ytm = yield_from_clean_price(bond, settlement, clean, convention)
+            spread = z_spread(
+                bond, curve, settlement, clean, compounding=Compounding.COMPOUNDED, frequency=_SEMI
+            )
+        except SolverFailure as error:
+            msg = (
+                f"no yield or spread in range gives a clean price of {clean:g} for this bond; "
+                "check the price and the maturity"
+            )
+            raise PayloadError(msg) from error
     else:
         msg = f"mode must be 'curve', 'yield' or 'price'; received {mode!r}"
         raise PayloadError(msg)
@@ -341,10 +446,10 @@ def _hedge_route(payload: Mapping[str, object]) -> Mapping[str, object]:
     curve = built.curve
     position, settlement = _position_bond(field_mapping(payload, "position"), day.day)
     _check_within_curve(position, settlement, curve)
-    face = field_float(payload, "faceAmount")
+    face = _num(payload, "faceAmount")
     scale = face / 100.0
     mode = field_str(payload, "mode")
-    tenors = [str(t) for t in field_sequence(payload, "hedgeTenors")]
+    tenors = [str(t) for t in _list(payload, "hedgeTenors")]
     for label in tenors:
         if label not in TENORS or TENORS[label] not in day.yields:
             available = [t.label for t in built.used]
@@ -423,7 +528,7 @@ def _hedge_route(payload: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _frequency(spec: Mapping[str, object]) -> Frequency:
-    value = field_int(spec, "frequency")
+    value = _whole(spec, "frequency")
     if value not in _FREQUENCIES:
         msg = f"frequency must be one of {list(_FREQUENCIES)} payments a year; received {value}"
         raise PayloadError(msg)
@@ -437,11 +542,11 @@ def _yield_grid(low: float, high: float, step: float) -> list[float]:
 
 def _basics_price(p: Mapping[str, object]) -> Mapping[str, object]:
     price = textbook_price(
-        face=field_float(p, "face"),
-        coupon_rate=_pct(field_float(p, "coupon")),
-        years=field_int(p, "years"),
+        face=_num(p, "face"),
+        coupon_rate=_pct(_num(p, "coupon")),
+        years=_whole(p, "years"),
         frequency=_frequency(p),
-        ytm=_pct(field_float(p, "ytm")),
+        ytm=_pct(_num(p, "ytm")),
     )
     return {"price": price}
 
@@ -449,7 +554,7 @@ def _basics_price(p: Mapping[str, object]) -> Mapping[str, object]:
 def _pair_curve(
     p: Mapping[str, object], a: tuple[float, int], b: tuple[float, int]
 ) -> list[Mapping[str, object]]:
-    face, freq = field_float(p, "face"), _frequency(p)
+    face, freq = _num(p, "face"), _frequency(p)
     return [
         {
             "ytm": y,
@@ -465,9 +570,9 @@ def _pair_curve(
 
 
 def _basics_coupon(p: Mapping[str, object]) -> Mapping[str, object]:
-    years = field_int(p, "years")
-    low, high = _pct(field_float(p, "lowCoupon")), _pct(field_float(p, "highCoupon"))
-    face, freq, ytm = field_float(p, "face"), _frequency(p), _pct(field_float(p, "ytm"))
+    years = _whole(p, "years")
+    low, high = _pct(_num(p, "lowCoupon")), _pct(_num(p, "highCoupon"))
+    face, freq, ytm = _num(p, "face"), _frequency(p), _pct(_num(p, "ytm"))
     return {
         "low": textbook_price(face=face, coupon_rate=low, years=years, frequency=freq, ytm=ytm),
         "high": textbook_price(face=face, coupon_rate=high, years=years, frequency=freq, ytm=ytm),
@@ -479,9 +584,9 @@ def _basics_coupon(p: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _basics_maturity(p: Mapping[str, object]) -> Mapping[str, object]:
-    coupon = _pct(field_float(p, "coupon"))
-    short, long_ = field_int(p, "shortYears"), field_int(p, "longYears")
-    face, freq, ytm = field_float(p, "face"), _frequency(p), _pct(field_float(p, "ytm"))
+    coupon = _pct(_num(p, "coupon"))
+    short, long_ = _whole(p, "shortYears"), _whole(p, "longYears")
+    face, freq, ytm = _num(p, "face"), _frequency(p), _pct(_num(p, "ytm"))
     return {
         "short": textbook_price(
             face=face, coupon_rate=coupon, years=short, frequency=freq, ytm=ytm
@@ -496,21 +601,21 @@ def _basics_maturity(p: Mapping[str, object]) -> Mapping[str, object]:
 
 def _basics_time_path(p: Mapping[str, object]) -> Mapping[str, object]:
     years, face, freq, ytm = (
-        field_int(p, "years"),
-        field_float(p, "face"),
+        _whole(p, "years"),
+        _num(p, "face"),
         _frequency(p),
-        _pct(field_float(p, "ytm")),
+        _pct(_num(p, "ytm")),
     )
     low = price_path(
         face=face,
-        coupon_rate=_pct(field_float(p, "lowCoupon")),
+        coupon_rate=_pct(_num(p, "lowCoupon")),
         years=years,
         frequency=freq,
         ytm_by_year=[ytm] * years,
     )
     high = price_path(
         face=face,
-        coupon_rate=_pct(field_float(p, "highCoupon")),
+        coupon_rate=_pct(_num(p, "highCoupon")),
         years=years,
         frequency=freq,
         ytm_by_year=[ytm] * years,
@@ -524,13 +629,13 @@ def _basics_time_path(p: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _basics_yield_change(p: Mapping[str, object]) -> Mapping[str, object]:
-    years, face, freq = field_int(p, "years"), field_float(p, "face"), _frequency(p)
+    years, face, freq = _whole(p, "years"), _num(p, "face"), _frequency(p)
     coupon, old, new = (
-        _pct(field_float(p, "coupon")),
-        _pct(field_float(p, "ytm")),
-        _pct(field_float(p, "newYtm")),
+        _pct(_num(p, "coupon")),
+        _pct(_num(p, "ytm")),
+        _pct(_num(p, "newYtm")),
     )
-    change = field_int(p, "yearOfChange")
+    change = _whole(p, "yearOfChange")
     actual = price_path(
         face=face,
         coupon_rate=coupon,
@@ -554,13 +659,13 @@ def _basics_yield_change(p: Mapping[str, object]) -> Mapping[str, object]:
 
 def _basics_duration(p: Mapping[str, object]) -> Mapping[str, object]:
     face, coupon, years, freq = (
-        field_float(p, "face"),
-        _pct(field_float(p, "coupon")),
-        field_int(p, "years"),
+        _num(p, "face"),
+        _pct(_num(p, "coupon")),
+        _whole(p, "years"),
         _frequency(p),
     )
     risk = textbook_risk(
-        face=face, coupon_rate=coupon, years=years, frequency=freq, ytm=_pct(field_float(p, "ytm"))
+        face=face, coupon_rate=coupon, years=years, frequency=freq, ytm=_pct(_num(p, "ytm"))
     )
     curve = []
     for y in _yield_grid(0.5, 15.0, 0.5):
@@ -584,19 +689,19 @@ def _basics_duration(p: Mapping[str, object]) -> Mapping[str, object]:
 
 def _basics_tangent(p: Mapping[str, object]) -> Mapping[str, object]:
     face, coupon, years, freq = (
-        field_float(p, "face"),
-        _pct(field_float(p, "coupon")),
-        field_int(p, "years"),
+        _num(p, "face"),
+        _pct(_num(p, "coupon")),
+        _whole(p, "years"),
         _frequency(p),
     )
-    ytm = _pct(field_float(p, "ytm"))
+    ytm = _pct(_num(p, "ytm"))
     main = tangent_estimates(
         face=face,
         coupon_rate=coupon,
         years=years,
         frequency=freq,
         ytm=ytm,
-        shift=_pct(field_float(p, "shift")),
+        shift=_pct(_num(p, "shift")),
     )
     lines = []
     for shift in _yield_grid(-6.0, 6.0, 0.25):
@@ -627,13 +732,8 @@ def _basics_tangent(p: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _basics_bootstrap(p: Mapping[str, object]) -> Mapping[str, object]:
-    pars = []
-    for raw in field_sequence(p, "parYields"):
-        if not isinstance(raw, int | float) or isinstance(raw, bool):
-            msg = f"parYields must be numbers in percent; received {raw!r}"
-            raise PayloadError(msg)
-        pars.append(_pct(float(raw)))
-    spots = bootstrap_textbook(pars, _frequency(p), bill_periods=field_int(p, "billPeriods"))
+    pars = [_pct(_rate(raw, "each of parYields")) for raw in _list(p, "parYields")]
+    spots = bootstrap_textbook(pars, _frequency(p), bill_periods=_whole(p, "billPeriods"))
     return {"spots": [s * 100.0 for s in spots]}
 
 
@@ -658,17 +758,11 @@ def _basics_route(payload: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _rates(payload: Mapping[str, object], name: str) -> tuple[float, ...]:
-    values = []
-    for raw in field_sequence(payload, name):
-        if not isinstance(raw, int | float) or isinstance(raw, bool):
-            msg = f"{name} must be numbers in percent; received {raw!r}"
-            raise PayloadError(msg)
-        values.append(_pct(float(raw)))
-    return tuple(values)
+    return tuple(_pct(_rate(raw, f"each of {name}")) for raw in _list(payload, name))
 
 
 def _rate_tree_route(payload: Mapping[str, object]) -> Mapping[str, object]:
-    volatility = _pct(field_float(payload, "volatility"))
+    volatility = _pct(_num(payload, "volatility"))
     if "lowestRates" in payload:
         tree = RateTree(volatility=volatility, lowest_rates=_rates(payload, "lowestRates"))
     else:
@@ -677,18 +771,18 @@ def _rate_tree_route(payload: Mapping[str, object]) -> Mapping[str, object]:
     if option not in ("call", "put", "none"):
         msg = f"option must be 'call', 'put' or 'none'; received {option!r}"
         raise PayloadError(msg)
-    strike = optional_float(payload, "strike")
+    strike = _opt_num(payload, "strike")
     if option != "none" and strike is None:
         msg = f"a {option} needs a strike"
         raise PayloadError(msg)
     result = value_on_tree(
         tree,
-        face=field_float(payload, "face"),
-        coupon_rate=_pct(field_float(payload, "coupon")),
-        years=field_int(payload, "years"),
+        face=_num(payload, "face"),
+        coupon_rate=_pct(_num(payload, "coupon")),
+        years=_whole(payload, "years"),
         call_price=strike if option == "call" else None,
         put_price=strike if option == "put" else None,
-        first_exercise_year=field_int(payload, "firstExerciseYear"),
+        first_exercise_year=_whole(payload, "firstExerciseYear"),
     )
     return {
         "value": result.value,
@@ -704,17 +798,17 @@ def _rate_tree_route(payload: Mapping[str, object]) -> Mapping[str, object]:
 
 def _convertible_route(payload: Mapping[str, object]) -> Mapping[str, object]:
     terms = ConvertibleTerms(
-        face=field_float(payload, "face"),
-        coupon_rate=_pct(field_float(payload, "coupon")),
-        conversion_ratio=field_float(payload, "conversionRatio"),
-        years=field_int(payload, "years"),
+        face=_num(payload, "face"),
+        coupon_rate=_pct(_num(payload, "coupon")),
+        conversion_ratio=_num(payload, "conversionRatio"),
+        years=_whole(payload, "years"),
         coupon_on_conversion=field_bool(payload, "couponOnConversion"),
     )
     market = ConvertibleMarket(
-        stock_price=field_float(payload, "stockPrice"),
-        volatility=_pct(field_float(payload, "volatility")),
-        rate=_pct(field_float(payload, "rate")),
-        dividend_yield=_pct(field_float(payload, "dividendYield")),
+        stock_price=_num(payload, "stockPrice"),
+        volatility=_pct(_num(payload, "volatility")),
+        rate=_pct(_num(payload, "rate")),
+        dividend_yield=_pct(_num(payload, "dividendYield")),
     )
     result = value_convertible(terms, market)
     return {

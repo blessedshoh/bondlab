@@ -55,16 +55,23 @@ class RateTree:
     lowest_rates: tuple[float, ...]
 
     def __post_init__(self) -> None:
-        """Reject a negative volatility, an empty tree, or a rate at or below -100%."""
+        """Reject a negative volatility, an empty tree, or any node rate at or below -100%."""
         if not self.volatility >= 0.0:
             msg = f"volatility cannot be negative; received {self.volatility}"
             raise ValueError(msg)
         if not self.lowest_rates:
             msg = "a rate tree needs at least one level"
             raise ValueError(msg)
+        step = math.exp(2.0 * self.volatility)
         for level, rate in enumerate(self.lowest_rates):
-            if not rate > -1.0:
-                msg = f"rate at level {level} must exceed -100%; received {rate}"
+            # A negative lowest rate is scaled *down* the level by e^(2 sigma j), so the top
+            # node is the most negative one; every node must stay above -100%.
+            top = rate * step**level if rate < 0.0 else rate
+            if not top > -1.0:
+                msg = (
+                    f"every rate at level {level} must exceed -100%; its lowest rate {rate} "
+                    f"gives {top} at the top node"
+                )
                 raise ValueError(msg)
 
     @property
@@ -212,6 +219,9 @@ def value_on_tree(
     return TreeValuation(value=value, straight_value=straight, option_value=option, nodes=nodes)
 
 
+_LOWEST_SEARCH = 1e-10  # the smallest lowest rate a level may be fitted with
+
+
 def calibrate_rate_tree(par_yields: Sequence[float], *, volatility: float) -> RateTree:
     """Fit a tree so it prices annual-pay par bonds at 100, one maturity per level.
 
@@ -222,7 +232,15 @@ def calibrate_rate_tree(par_yields: Sequence[float], *, volatility: float) -> Ra
     Raises
     ------
     ValueError
-        If ``par_yields`` is empty, or a level cannot be fitted within (-99%, 100%).
+        If ``par_yields`` is empty or holds a yield that is not positive, or a level cannot
+        be fitted with a lowest rate in (0, 100%].
+
+    Notes
+    -----
+    The search is over positive lowest rates only. There a level's par bond value falls
+    strictly as its lowest rate rises, so the root is unique. With negative rates the
+    lognormal spacing sends upper nodes below -100%, where the value function has poles
+    and spurious roots that still reprice the par bond.
 
     References
     ----------
@@ -232,6 +250,10 @@ def calibrate_rate_tree(par_yields: Sequence[float], *, volatility: float) -> Ra
     if not par_yields:
         msg = "par_yields must hold at least one yield"
         raise ValueError(msg)
+    for k, value in enumerate(par_yields):
+        if not value > 0.0:
+            msg = f"par yields must be positive to fit this tree; the {k + 1}-year is {value}"
+            raise ValueError(msg)
     lowest = [float(par_yields[0])]
     for k in range(1, len(par_yields)):
         coupon = float(par_yields[k])
@@ -250,7 +272,7 @@ def calibrate_rate_tree(par_yields: Sequence[float], *, volatility: float) -> Ra
             return value - 100.0
 
         try:
-            root = brentq(mispricing, -0.99, 1.0, xtol=1e-15, rtol=1e-14)
+            root = brentq(mispricing, _LOWEST_SEARCH, 1.0, xtol=1e-15, rtol=1e-14)
         except ValueError as error:
             msg = f"cannot fit level {k} to the {k + 1}-year par yield {coupon}: {error}"
             raise ValueError(msg) from error

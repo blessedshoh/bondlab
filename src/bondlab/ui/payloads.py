@@ -10,6 +10,7 @@ An unparseable field is a client error and must say which field and what was rec
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from datetime import date
 
@@ -63,6 +64,9 @@ def field_float(payload: Mapping[str, object], name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         msg = f"field {name!r} must be a number; received {value!r}"
         raise PayloadError(msg)
+    if not math.isfinite(value):
+        msg = f"field {name!r} must be a finite number; received {value!r}"
+        raise PayloadError(msg)
     return float(value)
 
 
@@ -73,6 +77,9 @@ def optional_float(payload: Mapping[str, object], name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         msg = f"field {name!r} must be a number or null; received {value!r}"
+        raise PayloadError(msg)
+    if not math.isfinite(value):
+        msg = f"field {name!r} must be a finite number; received {value!r}"
         raise PayloadError(msg)
     return float(value)
 

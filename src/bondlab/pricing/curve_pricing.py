@@ -190,8 +190,8 @@ def cashflow_table(
 ) -> tuple[CashflowRow, ...]:
     r"""Return the remaining cashflows, one row per payment date, valued on ``curve``.
 
-    .. math:: \mathrm{PV}_k = A_k \, rac{P(0, t_k)}{P(0, t_s)}, \qquad
-                ext{dirty price} = \sum_k \mathrm{PV}_k
+    .. math:: \mathrm{PV}_k = A_k \, \frac{P(0, t_k)}{P(0, t_s)}, \qquad
+              \text{dirty price} = \sum_k \mathrm{PV}_k
 
     ``spread`` is added to every zero rate in ``(compounding, frequency)``, as in
     :func:`leg_present_value_with_spread`; pass ``0.0`` for the curve itself. Flows paid
