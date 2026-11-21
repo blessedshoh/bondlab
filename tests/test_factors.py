@@ -15,12 +15,18 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from bondlab.data.treasury import TENORS, TreasuryDay, parse_treasury_csv
+from bondlab.curves.interpolation import MonotoneConvex
+from bondlab.data.treasury import TENORS, Tenor, TreasuryDay, parse_treasury_csv, treasury_curve
+from bondlab.instruments.fixed_rate_bond import FixedRateBond
+from bondlab.pricing.curve_pricing import dirty_price_from_curve
+from bondlab.risk.bump import bond_curve_pricer
 from bondlab.risk.factors import (
     CurvePCA,
     YieldHistory,
     common_tenors,
     curve_pca,
+    par_yield_dv01s,
+    quote_jacobian,
     yield_history,
 )
 
@@ -195,3 +201,50 @@ def test_yield_history_and_pca_refuse_bad_input() -> None:
     )
     with pytest.raises(ValueError, match=r"59.*60"):
         curve_pca(short)
+
+
+# ---------------------------------------------------------------------------
+# par-yield DV01s by the chain rule
+# ---------------------------------------------------------------------------
+
+LAST = FIXTURE[-1]
+LAST_TEN = TreasuryDay(day=LAST.day, yields={t: LAST.yields[t] for t in TEN})
+BUILT = treasury_curve(LAST_TEN, MonotoneConvex())
+JACOBIAN = quote_jacobian(BUILT)
+H = 1e-6  # the oracle's shift: a hundredth of a basis point
+
+
+def _bond(maturity: date, coupon: float) -> FixedRateBond:
+    issue = date(maturity.year - 40, maturity.month, maturity.day)
+    return FixedRateBond.us_treasury(issue_date=issue, maturity_date=maturity, coupon_rate=coupon)
+
+
+def _rebuilt_price(bond: FixedRateBond, bumps: dict[Tenor, float]) -> float:
+    shifted = TreasuryDay(
+        day=LAST.day, yields={t: y + bumps.get(t, 0.0) for t, y in LAST_TEN.yields.items()}
+    )
+    curve = treasury_curve(shifted, MonotoneConvex()).curve
+    return dirty_price_from_curve(bond, curve, LAST.day)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("maturity", [date(2025, 11, 15), date(2033, 11, 15), date(2048, 11, 15)])
+def test_chain_rule_matches_rebuilding_from_bumped_par_yields(maturity: date) -> None:
+    bond = _bond(maturity, 0.045)
+    dv01s = par_yield_dv01s(bond_curve_pricer(bond, LAST.day), BUILT, JACOBIAN)
+    assert [k.pillar_date for k in dv01s] == [t.maturity_from(LAST.day) for t in TEN]
+    # A full rebuild per tenor, shifted 0.01 bp so monotone convex stays smooth, per 1 bp.
+    rebuilt = [
+        (_rebuilt_price(bond, {t: -H}) - _rebuilt_price(bond, {t: H})) / (2.0 * H) * 1e-4
+        for t in TEN
+    ]
+    assert [k.dv01 for k in dv01s] == pytest.approx(rebuilt, abs=1e-6)
+
+
+@pytest.mark.slow
+def test_parallel_par_shift_equals_sum_of_par_dv01s() -> None:
+    bond = _bond(date(2033, 11, 15), 0.045)
+    dv01s = par_yield_dv01s(bond_curve_pricer(bond, LAST.day), BUILT, JACOBIAN)
+    up = _rebuilt_price(bond, dict.fromkeys(TEN, H))
+    down = _rebuilt_price(bond, dict.fromkeys(TEN, -H))
+    assert sum(k.dv01 for k in dv01s) == pytest.approx((down - up) / (2.0 * H) * 1e-4, abs=1e-6)

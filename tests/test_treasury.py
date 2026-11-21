@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from bondlab.curves.interpolation import MonotoneConvex
-from bondlab.data.treasury import TENORS, parse_treasury_csv, treasury_curve
+from bondlab.data.treasury import TENORS, parse_treasury_csv, treasury_curve, treasury_quote
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
 from bondlab.pricing.curve_pricing import clean_price_from_curve
 
@@ -83,3 +83,13 @@ def test_missing_tenors_reported() -> None:
     assert TENORS["30 Yr"] in built.missing
     assert TENORS["20 Yr"] in built.used
     assert built.curve.pillar_dates[-1] == TENORS["20 Yr"].maturity_from(day.day)
+
+
+def test_quotes_read_back_from_the_bootstrapped_curve() -> None:
+    # treasury_quote inverts how treasury_curve reads each published yield.
+    (latest, _) = parse_treasury_csv(_load(2026))
+    built = treasury_curve(latest, MonotoneConvex())
+    for tenor in built.used:
+        assert treasury_quote(built.curve, tenor) == pytest.approx(
+            latest.yields[tenor], abs=1e-10
+        ), tenor.label

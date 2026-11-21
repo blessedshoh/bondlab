@@ -254,6 +254,32 @@ def treasury_par_yield(curve: DiscountCurve, maturity: date) -> float:
     return (100.0 - p0) / (p1 - p0)
 
 
+def treasury_quote(curve: DiscountCurve, tenor: Tenor) -> float:
+    r"""Return the yield the Treasury would publish at ``tenor`` if ``curve`` were its curve.
+
+    The inverse of how :func:`treasury_curve` reads each quote (see the module notes):
+
+    * a bill (six months or less) gives its simple ACT/365 rate,
+      :math:`r = (1/P(T) - 1)/\tau`, with :math:`\tau` the ACT/365 year fraction from the
+      curve date to the bill's maturity;
+    * a longer tenor gives the par yield of a note issued on the curve date,
+      :func:`treasury_par_yield`.
+
+    References
+    ----------
+    .. [1] U.S. Department of the Treasury, *Uniform Offering Circular*, 31 CFR Part 356,
+       Appendix B, Section I.B (bill yields of a half-year or less: simple interest on an
+       actual/365 basis).
+    .. [2] Tuckman, B. and Serrat, A., *Fixed Income Securities*, 3rd ed., Ch. 2 (par
+       rates from discount factors).
+    """
+    maturity = tenor.maturity_from(curve.reference_date)
+    if not tenor.is_bill:
+        return treasury_par_yield(curve, maturity)
+    tau = Act365Fixed().year_fraction(curve.reference_date, maturity, None)
+    return (1.0 / curve.df(maturity) - 1.0) / tau
+
+
 __all__ = [
     "TENORS",
     "Tenor",
@@ -262,4 +288,5 @@ __all__ = [
     "parse_treasury_csv",
     "treasury_curve",
     "treasury_par_yield",
+    "treasury_quote",
 ]

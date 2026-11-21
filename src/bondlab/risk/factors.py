@@ -47,7 +47,8 @@ from datetime import date
 import numpy as np
 from numpy.typing import NDArray
 
-from bondlab.data.treasury import Tenor, TreasuryDay
+from bondlab.data.treasury import Tenor, TreasuryCurve, TreasuryDay, treasury_quote
+from bondlab.risk.bump import CurvePricer, KeyRateDuration, key_rate_durations
 
 MIN_OBSERVATIONS = 60
 """The fewest daily changes a PCA is run on; the minimum is also at least three per tenor."""
@@ -55,6 +56,13 @@ MIN_OBSERVATIONS = 60
 _FACTORS = 3
 _OBSERVATIONS_PER_TENOR = 3
 _BASIS_POINTS = 10_000.0
+# The shift behind the par-yield DV01s: a hundredth of a basis point. With a non-local
+# scheme such as monotone convex, a full 1 bp single-pillar shift can trip the scheme's
+# limiter, so 1 bp differences stop adding up (the ten single-tenor DV01s of a 10-year
+# note then miss its parallel DV01 by about 0.4%). At 0.01 bp they agree with a full
+# rebuild to 1e-7 per 100 face, and price changes are still far above rounding noise.
+_BUMP = 1e-6
+_PER_BASIS_POINT = 1e-4
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +282,112 @@ def curve_pca(history: YieldHistory) -> CurvePCA:
     )
 
 
+# ---------------------------------------------------------------------------
+# a bond's sensitivity to each par yield
+# ---------------------------------------------------------------------------
+
+
+def quote_jacobian(curve: TreasuryCurve) -> tuple[tuple[float, ...], ...]:
+    r"""Return :math:`J_{ts}`, the move in quote :math:`t` per unit shift of zero pillar :math:`s`.
+
+    Each pillar's continuous zero rate is shifted by :math:`\pm 1` bp in turn (the curve is
+    re-fitted under its own scheme, :meth:`DiscountCurve.with_pillar_shifts`), and every
+    quote is read back with :func:`~bondlab.data.treasury.treasury_quote`:
+
+    .. math:: J_{ts} = \frac{q_t(z + h e_s) - q_t(z - h e_s)}{2h}, \quad h = 10^{-6}
+
+    The shift is a hundredth of a basis point: with a non-local scheme a full basis point
+    can trip the scheme's limiter and spoil the derivative (see the note on ``_BUMP``).
+
+    Rows follow ``curve.used`` (one quote per pillar, in maturity order).
+
+    References
+    ----------
+    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., Ch. 5 (key-rate
+       exposures and how par-rate and zero-rate shifts relate).
+    .. [2] Hagan, P. S. and West, G. (2006), "Interpolation Methods for Curve
+       Construction", *Applied Mathematical Finance* 13(2) (re-fitting under one scheme).
+    """
+    base = curve.curve
+    m = len(base.pillar_dates)
+    if m != len(curve.used):
+        msg = f"the curve has {m} pillars but {len(curve.used)} quoted tenors"
+        raise ValueError(msg)
+    columns: list[list[float]] = []
+    for s in range(m):
+        up = [0.0] * m
+        down = [0.0] * m
+        up[s] = _BUMP
+        down[s] = -_BUMP
+        shifted_up = base.with_pillar_shifts(up)
+        shifted_down = base.with_pillar_shifts(down)
+        columns.append(
+            [
+                (treasury_quote(shifted_up, t) - treasury_quote(shifted_down, t)) / (2.0 * _BUMP)
+                for t in curve.used
+            ]
+        )
+    return tuple(tuple(columns[s][t] for s in range(m)) for t in range(m))
+
+
+def par_yield_dv01s(
+    pricer: CurvePricer, curve: TreasuryCurve, jacobian: Sequence[Sequence[float]]
+) -> tuple[KeyRateDuration, ...]:
+    r"""Return the bond's **par-yield** key-rate DV01s, one per quoted tenor of ``curve``.
+
+    ``dv01`` at tenor :math:`t` is the price fall, per 100 face, for a 1 bp rise in the
+    published yield at :math:`t` with the other quotes held and the curve rebuilt. These are
+    *par-yield* key rates, unlike the zero-rate ones of
+    :func:`~bondlab.risk.bump.key_rate_durations`.
+
+    Rebuilding the curve from each bumped quote costs a full bootstrap per tenor, so the
+    chain rule is used instead. Shifting zero pillar :math:`s` moves the price by the
+    zero-rate DV01 :math:`k_s` and quote :math:`t` by :math:`J_{ts}`
+    (:func:`quote_jacobian`), so
+
+    .. math:: k_s = \sum_t d_t J_{ts} \quad\Longrightarrow\quad J^\top d = k
+
+    one :math:`m \times m` solve. Bootstrapping is the inverse map of reading quotes off the
+    curve, so this equals rebuilding from bumped par yields to first order. ``duration`` is
+    :math:`d_t / (P \cdot 10^{-4})`.
+
+    Raises
+    ------
+    ValueError
+        If ``jacobian`` is not square with one row per pillar, or is singular.
+
+    References
+    ----------
+    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., Ch. 5.
+    .. [2] Ho, T. S. Y. (1992), "Key Rate Durations: Measures of Interest Rate Risks",
+       *Journal of Fixed Income* 2(2), 29-44.
+    """
+    base = curve.curve
+    m = len(base.pillar_dates)
+    matrix = np.asarray(jacobian, dtype=np.float64)
+    if matrix.shape != (m, m):
+        msg = f"the Jacobian has shape {matrix.shape}; the curve has {m} pillars"
+        raise ValueError(msg)
+    if np.linalg.matrix_rank(matrix) < m:
+        msg = (
+            "the quote Jacobian is singular at pillars "
+            f"{[d.isoformat() for d in base.pillar_dates]}"
+        )
+        raise ValueError(msg)
+    zero_krds = key_rate_durations(pricer, base, bump=_BUMP)  # dv01 is still per 1 bp
+    k = np.asarray([krd.dv01 for krd in zero_krds], dtype=np.float64)
+    d = np.linalg.solve(matrix.T, k)
+    price = pricer(base)
+    return tuple(
+        KeyRateDuration(
+            pillar_date=pillar,
+            duration=float(dv01) / (price * _PER_BASIS_POINT),
+            dv01=float(dv01),
+        )
+        for pillar, dv01 in zip(base.pillar_dates, d, strict=True)
+    )
+
+
 __all__ = [
     "MIN_OBSERVATIONS",
     "CommonTenors",
@@ -282,5 +396,7 @@ __all__ = [
     "YieldHistory",
     "common_tenors",
     "curve_pca",
+    "par_yield_dv01s",
+    "quote_jacobian",
     "yield_history",
 ]
