@@ -1,0 +1,197 @@
+"""Curve PCA: factors of daily Treasury par-yield changes, exposures and the factor hedge.
+
+Expected values come from a closed-form construction (a change matrix built from known
+loadings and variances), from an independent algorithm (numpy's SVD of the centred change
+matrix, where the engine uses an eigen-decomposition of the covariance), from identities,
+and from the qualitative result of Litterman and Scheinkman (1991).
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from bondlab.data.treasury import TENORS, TreasuryDay, parse_treasury_csv
+from bondlab.risk.factors import (
+    CurvePCA,
+    YieldHistory,
+    common_tenors,
+    curve_pca,
+    yield_history,
+)
+
+GOLDEN = Path(__file__).parent / "golden"
+LABELS = ("3 Mo", "6 Mo", "1 Yr", "2 Yr", "3 Yr", "5 Yr", "7 Yr", "10 Yr", "20 Yr", "30 Yr")
+TEN = tuple(TENORS[label] for label in LABELS)
+FIXTURE = tuple(
+    sorted(
+        parse_treasury_csv((GOLDEN / "treasury_2019_2023_pca.csv").read_text(encoding="utf-8")),
+        key=lambda d: d.day,
+    )
+)
+
+
+def _matrix(history: YieldHistory) -> NDArray[np.float64]:
+    return np.asarray(history.yields, dtype=np.float64)
+
+
+def _business_days(start: date, count: int) -> tuple[date, ...]:
+    days: list[date] = []
+    d = start
+    while len(days) < count:
+        if d.weekday() < 5:  # Monday to Friday
+            days.append(d)
+        d += timedelta(days=1)
+    return tuple(days)
+
+
+# ---------------------------------------------------------------------------
+# a synthetic history whose PCA is known in closed form
+# ---------------------------------------------------------------------------
+
+SIGMA = np.array([12.0, 4.0, 1.5, 0.5])
+SYN_TENORS = (TENORS["2 Yr"], TENORS["5 Yr"], TENORS["10 Yr"], TENORS["30 Yr"])
+N_CHANGES = 300
+
+
+def _loadings() -> NDArray[np.float64]:
+    """Return a fixed orthonormal basis with readable level, slope and curvature shapes."""
+    raw = np.array(
+        [
+            [1.0, -1.0, 1.0, 0.3],
+            [1.0, -0.3, -0.8, -1.0],
+            [1.0, 0.3, -0.8, 1.0],
+            [1.0, 1.0, 1.0, -0.3],
+        ]
+    )
+    q, _ = np.linalg.qr(raw)
+    return np.asarray(q, dtype=np.float64)
+
+
+def _synthetic(loadings: NDArray[np.float64]) -> YieldHistory:
+    rng = np.random.default_rng(7)
+    raw = rng.standard_normal((N_CHANGES, 4))
+    raw -= raw.mean(axis=0)
+    f, _ = np.linalg.qr(raw)  # orthonormal columns, each still summing to zero
+    changes_bp = f * np.sqrt(N_CHANGES - 1) @ np.diag(SIGMA) @ loadings.T
+    levels = 0.03 + np.vstack([np.zeros((1, 4)), np.cumsum(changes_bp, axis=0)]) / 10_000.0
+    days = _business_days(date(2020, 1, 2), N_CHANGES + 1)
+    return YieldHistory(
+        days=days, tenors=SYN_TENORS, yields=tuple(tuple(float(v) for v in row) for row in levels)
+    )
+
+
+def test_synthetic_changes_recover_known_loadings_and_variances() -> None:
+    v = _loadings()
+    pca = curve_pca(_synthetic(v))
+    assert pca.eigenvalues == pytest.approx(list(SIGMA**2), rel=1e-10)
+    assert pca.observations == N_CHANGES
+    for k in range(4):
+        assert abs(float(np.dot(pca.loadings[k], v[:, k]))) == pytest.approx(1.0, abs=1e-10)
+    assert sum(pca.explained) == pytest.approx(1.0, abs=1e-12)
+    assert pca.daily_sd[:3] == pytest.approx(list(SIGMA[:3]), rel=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# real data: 2019-2023, ten tenors
+# ---------------------------------------------------------------------------
+
+
+def _fixture_pca() -> tuple[YieldHistory, CurvePCA]:
+    history = yield_history(FIXTURE, TEN)
+    return history, curve_pca(history)
+
+
+def test_matches_svd_of_the_centred_change_matrix_on_real_data() -> None:
+    history, pca = _fixture_pca()
+    x = 10_000.0 * np.diff(_matrix(history), axis=0)
+    x -= x.mean(axis=0)
+    _, s, vt = np.linalg.svd(x, full_matrices=False)
+    n = x.shape[0]
+    assert pca.eigenvalues == pytest.approx(list(s**2 / (n - 1)), rel=1e-9)
+    for k in range(3):
+        assert abs(float(np.dot(pca.loadings[k], vt[k]))) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_level_slope_curvature_split_is_the_litterman_scheinkman_pattern() -> None:
+    # Litterman and Scheinkman (1991): level dominates, three factors explain nearly all.
+    _, pca = _fixture_pca()
+    assert pca.explained[0] > 0.75
+    assert sum(pca.explained[:3]) > 0.95
+
+
+def _check_signs(pca: CurvePCA) -> None:
+    level, slope, curvature = pca.loadings[0], pca.loadings[1], pca.loadings[2]
+    mid = len(pca.tenors) // 2
+    assert sum(level) > 0
+    assert slope[-1] - slope[0] > 0
+    assert curvature[mid] > (curvature[0] + curvature[-1]) / 2
+
+
+def test_sign_conventions() -> None:
+    _check_signs(_fixture_pca()[1])
+    _check_signs(curve_pca(_synthetic(_loadings())))
+    _check_signs(curve_pca(_synthetic(-_loadings())))
+
+
+def test_factor_paths_telescope_to_the_net_curve_move() -> None:
+    history, pca = _fixture_pca()
+    y = _matrix(history)
+    net = 10_000.0 * (y[-1] - y[0])
+    assert len(pca.move_days) == pca.observations == len(history.days) - 1
+    assert pca.move_days[0] == history.days[1]
+    for k in range(3):
+        assert len(pca.paths[k]) == pca.observations
+        assert pca.paths[k][-1] == pytest.approx(float(net @ np.asarray(pca.loadings[k])), abs=1e-8)
+
+
+# ---------------------------------------------------------------------------
+# choosing a consistent tenor set
+# ---------------------------------------------------------------------------
+
+
+def _day(d: date, missing: set[str]) -> TreasuryDay:
+    return TreasuryDay(day=d, yields={t: 0.04 for t in TEN if t.label not in missing})
+
+
+def test_common_tenors_drops_what_a_window_lacks() -> None:
+    days = [
+        _day(date(1993, 9, 30), {"20 Yr"}),
+        _day(date(2002, 2, 15), set()),
+        _day(date(2002, 2, 19), {"30 Yr"}),
+        _day(date(2008, 12, 10), {"3 Mo", "30 Yr"}),
+        _day(date(2008, 12, 11), {"30 Yr"}),
+    ]
+    result = common_tenors(days, TEN)
+    assert [t.label for t in result.kept] == [
+        "6 Mo", "1 Yr", "2 Yr", "3 Yr", "5 Yr", "7 Yr", "10 Yr",
+    ]  # fmt: skip
+    dropped = {d.tenor.label: d.first_missing for d in result.dropped}
+    assert dropped == {
+        "3 Mo": date(2008, 12, 10),
+        "20 Yr": date(1993, 9, 30),
+        "30 Yr": date(2002, 2, 19),
+    }
+    assert [d.tenor.label for d in result.dropped] == ["3 Mo", "20 Yr", "30 Yr"]
+
+
+def test_yield_history_and_pca_refuse_bad_input() -> None:
+    days = [_day(date(2008, 12, 9), set()), _day(date(2008, 12, 10), {"3 Mo"})]
+    with pytest.raises(ValueError, match=r"2008-12-10.*3 Mo|3 Mo.*2008-12-10"):
+        yield_history(days, TEN)
+    row = tuple(0.04 for _ in SYN_TENORS)
+    with pytest.raises(ValueError, match=r"2020-01-02.*2020-01-03|2020-01-03.*2020-01-02"):
+        YieldHistory(
+            days=(date(2020, 1, 3), date(2020, 1, 2)), tenors=SYN_TENORS, yields=(row, row)
+        )
+    short = YieldHistory(
+        days=_business_days(date(2020, 1, 2), 60),
+        tenors=SYN_TENORS,
+        yields=tuple(tuple(0.04 + 1e-4 * ((i * (j + 1)) % 7) for j in range(4)) for i in range(60)),
+    )
+    with pytest.raises(ValueError, match=r"59.*60"):
+        curve_pca(short)

@@ -1,3 +1,6 @@
 Source: U.S. Department of the Treasury, Daily Treasury Par Yield Curve Rates
 (https://home.treasury.gov/resource-center/data-chart-center/interest-rates), public domain.
 Rows copied verbatim from the yearly CSV files for 1990, 2004 and 2026, downloaded 2026-11-20.
+treasury_2019_2023_pca.csv: the ten tenors 3M-30Y for 2019-01-02 to 2023-12-29 (1,251 days), as stored in the
+site's D1 table treasury_par_yields, which was loaded verbatim from the Treasury's yearly CSVs; public domain.
+Exported 2026-11-21; values written to the two decimals the Treasury publishes.
