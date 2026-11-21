@@ -33,8 +33,6 @@ References
    *Journal of Fixed Income* 1(1), 54-61.
 .. [2] Jolliffe, I. T., *Principal Component Analysis*, 2nd ed., Springer, 2002, §1.1
    (definition) and §2.1 (properties; the sign of a component is arbitrary).
-.. [3] Tuckman, B. and Serrat, A., *Fixed Income Securities*, 3rd ed., Wiley, 2022, the
-   chapter on empirical approaches to risk metrics and hedging (principal components).
 """
 
 from __future__ import annotations
@@ -156,6 +154,19 @@ class CurvePCA:
     loadings: tuple[tuple[float, ...], ...]
     move_days: tuple[date, ...]
     paths: tuple[tuple[float, ...], ...]
+
+    @property
+    def explained_first_three(self) -> float:
+        r"""Level, slope and curvature's combined share of the variance.
+
+        :math:`(\lambda_1 + \lambda_2 + \lambda_3) / \sum \lambda`
+        """
+        return math.fsum(self.explained[:_FACTORS])
+
+    @property
+    def explained_rest(self) -> float:
+        r"""The share left to the other factors, :math:`\sum_{k>3}\lambda_k/\sum\lambda`."""
+        return math.fsum(self.explained[_FACTORS:])
 
     @property
     def daily_sd(self) -> tuple[float, ...]:
@@ -431,8 +442,9 @@ def factor_exposures(dv01s: Sequence[KeyRateDuration], pca: CurvePCA) -> tuple[f
     ----------
     .. [1] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61
        (exposures to the factors as the measure of a portfolio's risk).
-    .. [2] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
-       empirical approaches to risk metrics and hedging.
+    .. [2] Jolliffe, *Principal Component Analysis*, 2nd ed., §1.1 (a component's
+       variance is its eigenvalue, so a one-standard-deviation move is
+       :math:`\sqrt{\lambda_k}\, v_k`).
     """
     e = _exposures(_dv01_vector(dv01s, pca), pca, _FACTORS)
     return (float(e[0]), float(e[1]), float(e[2]))
@@ -466,7 +478,11 @@ def combined_dv01s(
     pillars = [k.pillar_date for k in position]
     for hedge in hedges:
         if [k.pillar_date for k in hedge] != pillars:
-            msg = "every hedge's DV01s must be on the position's tenors, in the same order"
+            msg = (
+                "every hedge's DV01s must be on the position's pillars, in the same order; "
+                f"position {[d.isoformat() for d in pillars]}, "
+                f"hedge {[k.pillar_date.isoformat() for k in hedge]}"
+            )
             raise ValueError(msg)
     return tuple(
         KeyRateDuration(
@@ -524,8 +540,6 @@ def factor_hedge(
     ----------
     .. [1] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61
        (hedging the three factors with as many bonds).
-    .. [2] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
-       empirical approaches to risk metrics and hedging.
     """
     count = len(hedges)
     if not 1 <= count <= _FACTORS:
@@ -565,9 +579,10 @@ def pnl_volatility(dv01s: Sequence[KeyRateDuration], pca: CurvePCA) -> float:
 
     References
     ----------
-    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
-       empirical approaches to risk metrics and hedging.
-    .. [2] Jolliffe, *Principal Component Analysis*, 2nd ed., §2.1 (spectral decomposition).
+    .. [1] Jolliffe, *Principal Component Analysis*, 2nd ed., §2.1 (the spectral
+       decomposition :math:`S = V \Lambda V^\top` and the variance of a linear combination).
+    .. [2] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61 (a
+       portfolio's risk measured through its factor exposures).
     """
     d = _dv01_vector(dv01s, pca)
     vectors = np.asarray(pca.loadings, dtype=np.float64).T  # m x m, columns are factors

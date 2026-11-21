@@ -941,7 +941,12 @@ def _factor_position(
     face = _num(payload, "faceAmount")
     labels = _hedge_labels(payload)
     day = last.day
-    bond, settlement = _position_bond(spec, day)
+    try:
+        bond, settlement = _position_bond(spec, day)
+    except PayloadError:
+        raise  # malformed terms, such as an unknown preset, are the request's fault
+    except ValueError as error:
+        return {"problem": str(error)}  # a bond that has matured by the curve day
     curve = built.curve
     try:
         _check_within_curve(bond, settlement, curve)
@@ -1032,6 +1037,8 @@ def _pca_route(payload: Mapping[str, object]) -> Mapping[str, object]:
         ],
         "eigenvalues": list(pca.eigenvalues),
         "explained": list(pca.explained),
+        "explainedFirstThree": pca.explained_first_three,
+        "explainedRest": pca.explained_rest,
         "dailySd": list(pca.daily_sd[:3]),
         "loadings": [list(pca.loadings[k]) for k in range(3)],
         "moves": {

@@ -329,3 +329,18 @@ def test_mismatched_lengths_are_refused() -> None:
         factor_exposures(_position()[:9], FIX_PCA)
     with pytest.raises(ValueError, match=r"9.*10"):
         pnl_volatility(_position()[:9], FIX_PCA)
+
+
+def test_explained_totals_add_up() -> None:
+    assert FIX_PCA.explained_first_three == pytest.approx(sum(FIX_PCA.explained[:3]), abs=1e-15)
+    assert FIX_PCA.explained_rest == pytest.approx(sum(FIX_PCA.explained[3:]), abs=1e-15)
+    assert FIX_PCA.explained_first_three + FIX_PCA.explained_rest == pytest.approx(1.0, abs=1e-12)
+
+
+def test_combined_dv01s_names_mismatched_pillars() -> None:
+    position = _position()
+    stray = tuple(
+        KeyRateDuration(pillar_date=date(2030, 1, 1), duration=0.0, dv01=1.0) for _ in position
+    )
+    with pytest.raises(ValueError, match=r"2030-01-01"):
+        combined_dv01s(position, [stray], [1.0])

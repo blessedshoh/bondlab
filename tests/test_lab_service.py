@@ -12,8 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from bondlab.data.treasury import TENORS, parse_treasury_csv
-from bondlab.risk.factors import curve_pca, yield_history
+from bondlab.curves.interpolation import MonotoneConvex
+from bondlab.data.treasury import TENORS, TreasuryDay, parse_treasury_csv, treasury_curve
+from bondlab.instruments.fixed_rate_bond import FixedRateBond
+from bondlab.risk.bump import bond_curve_pricer
+from bondlab.risk.factors import curve_pca, par_yield_dv01s, quote_jacobian, yield_history
 from bondlab.ui.payloads import PayloadError
 from bondlab.ui.service import handle
 
@@ -504,3 +507,60 @@ def test_pca_route_bounds() -> None:
     hot["yields"] = rows
     refused(_pca_payload(history=hot))
     assert handle("pca", _pca_payload(position=None))["position"] is None
+
+
+def test_matured_bond_gets_a_problem_and_the_pca_still_shows() -> None:
+    out = handle(
+        "pca", _pca_payload(position={"preset": "UST", "coupon": 4.0, "maturity": "2023-02-15"})
+    )
+    assert out["eigenvalues"]
+    assert "2023-02-15" in str(_map(out["position"])["problem"])
+    with pytest.raises(PayloadError, match="preset"):
+        handle(
+            "pca",
+            _pca_payload(position={"preset": "NOPE", "coupon": 4.0, "maturity": "2030-02-15"}),
+        )
+
+
+def test_pca_route_returns_the_variance_totals_it_draws() -> None:
+    out = handle("pca", _pca_payload())
+    explained = [_num(x) for x in _list(out["explained"])]
+    assert _num(out["explainedFirstThree"]) == pytest.approx(sum(explained[:3]), abs=1e-12)
+    assert _num(out["explainedRest"]) == pytest.approx(sum(explained[3:]), abs=1e-12)
+
+
+def _hedge_dv01s(label: str) -> list[float]:
+    # Rebuilt here exactly as the route builds them, to check the rows hit their own targets.
+    last = PCA_DAYS[-1]
+    tenors = [TENORS[lab] for lab in PCA_LABELS]
+    built = treasury_curve(
+        TreasuryDay(day=last.day, yields={t: last.yields[t] for t in tenors}), MonotoneConvex()
+    )
+    bond = FixedRateBond.us_treasury(
+        issue_date=last.day,
+        maturity_date=TENORS[label].maturity_from(last.day),
+        coupon_rate=last.yields[TENORS[label]],
+    )
+    jac = quote_jacobian(built)
+    return [k.dv01 for k in par_yield_dv01s(bond_curve_pricer(bond, last.day), built, jac)]
+
+
+def test_dv01_and_key_rate_rows_hit_their_own_targets() -> None:
+    position = _map(handle("pca", _pca_payload())["position"])
+    pos = [_num(_map(d)["dv01"]) for d in _list(position["dv01s"])]  # dollars per bp, for the face
+    rows = [_map(r) for r in _list(position["rows"])]
+    hedges = {label: _hedge_dv01s(label) for label in ("2 Yr", "10 Yr")}
+
+    def faces(row: Mapping[str, object]) -> dict[str, float]:
+        return {str(_map(h)["tenor"]): _num(_map(h)["face"]) for h in _list(row["hedges"])}
+
+    # DV01 row: the parallel par DV01 nets to zero.
+    dv01_faces = faces(rows[1])
+    net = sum(pos) + sum(f / 100.0 * sum(hedges[t]) for t, f in dv01_faces.items())
+    assert net == pytest.approx(0.0, abs=1e-6)
+    # Key-rate row: zero par DV01 at the two hedge pillars.
+    kr_faces = faces(rows[2])
+    for label in ("2 Yr", "10 Yr"):
+        i = PCA_LABELS.index(label)
+        left = pos[i] + sum(f / 100.0 * hedges[t][i] for t, f in kr_faces.items())
+        assert left == pytest.approx(0.0, abs=1e-6), label
