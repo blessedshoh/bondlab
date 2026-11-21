@@ -63,6 +63,7 @@ _BASIS_POINTS = 10_000.0
 # rebuild to 1e-7 per 100 face, and price changes are still far above rounding noise.
 _BUMP = 1e-6
 _PER_BASIS_POINT = 1e-4
+_SINGULAR_CONDITION = 1e12  # the threshold risk/hedge.py uses for key-rate hedges
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,15 +389,205 @@ def par_yield_dv01s(
     )
 
 
+# ---------------------------------------------------------------------------
+# factor exposures, the factor hedge, and P&L risk
+# ---------------------------------------------------------------------------
+
+
+def _dv01_vector(dv01s: Sequence[KeyRateDuration], pca: CurvePCA) -> NDArray[np.float64]:
+    if len(dv01s) != len(pca.tenors):
+        msg = (
+            f"{len(dv01s)} par-yield DV01s for a PCA of {len(pca.tenors)} tenors; "
+            "they must come from a curve built on the PCA's tenors"
+        )
+        raise ValueError(msg)
+    return np.asarray([k.dv01 for k in dv01s], dtype=np.float64)
+
+
+def _exposures(d: NDArray[np.float64], pca: CurvePCA, count: int) -> NDArray[np.float64]:
+    loadings = np.asarray(pca.loadings[:count], dtype=np.float64)  # count x m
+    sd = np.asarray(pca.daily_sd[:count], dtype=np.float64)
+    return np.asarray(-sd * (loadings @ d), dtype=np.float64)
+
+
+def factor_exposures(dv01s: Sequence[KeyRateDuration], pca: CurvePCA) -> tuple[float, float, float]:
+    r"""Return the price change, per 100 face, for a typical day's move of each factor.
+
+    A one-standard-deviation daily move of factor :math:`k` shifts par yield :math:`t` by
+    :math:`\sqrt{\lambda_k}\, v_{kt}` bp, and the bond loses :math:`d_t` per basis point at
+    tenor :math:`t`, so
+
+    .. math:: e_k = -\sqrt{\lambda_k} \sum_t d_t\, v_{kt}
+
+    for level, slope and curvature. Linear: first order in the move.
+
+    Raises
+    ------
+    ValueError
+        If there is not one DV01 per PCA tenor.
+
+    References
+    ----------
+    .. [1] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61
+       (exposures to the factors as the measure of a portfolio's risk).
+    .. [2] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
+       empirical approaches to risk metrics and hedging.
+    """
+    e = _exposures(_dv01_vector(dv01s, pca), pca, _FACTORS)
+    return (float(e[0]), float(e[1]), float(e[2]))
+
+
+def combined_dv01s(
+    position: Sequence[KeyRateDuration],
+    hedges: Sequence[Sequence[KeyRateDuration]],
+    notionals: Sequence[float],
+) -> tuple[KeyRateDuration, ...]:
+    r"""Return the DV01 at each tenor of the position plus ``notionals`` of each hedge.
+
+    .. math:: d^\text{hedged}_t = d_t + \sum_h n_h\, d_{ht}
+
+    ``notionals`` are hedge face per unit of position face; the duration field is carried
+    over from the position unchanged.
+
+    Raises
+    ------
+    ValueError
+        If there is not one notional per hedge, or a hedge's DV01s are on other tenors.
+
+    References
+    ----------
+    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., Ch. 5 (the risk of a
+       hedged position is the sum of its parts' risks).
+    """
+    if len(notionals) != len(hedges):
+        msg = f"one notional per hedge is needed; received {len(notionals)} for {len(hedges)}"
+        raise ValueError(msg)
+    pillars = [k.pillar_date for k in position]
+    for hedge in hedges:
+        if [k.pillar_date for k in hedge] != pillars:
+            msg = "every hedge's DV01s must be on the position's tenors, in the same order"
+            raise ValueError(msg)
+    return tuple(
+        KeyRateDuration(
+            pillar_date=k.pillar_date,
+            duration=k.duration,
+            dv01=k.dv01 + sum(n * h[i].dv01 for n, h in zip(notionals, hedges, strict=True)),
+        )
+        for i, k in enumerate(position)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class FactorHedge:
+    """Hedge amounts that zero the first factors, and what is left.
+
+    Attributes
+    ----------
+    notionals
+        Hedge face per unit of position face, one per hedge (negative means sell).
+    matrix
+        ``matrix[k][h]``: hedge ``h``'s exposure to factor ``k``, per 100 face.
+    target
+        The position's exposure to each hedged factor, per 100 face.
+    residual_exposures
+        Level, slope and curvature exposure of the hedged position, per 100 position face.
+    """
+
+    notionals: tuple[float, ...]
+    matrix: tuple[tuple[float, ...], ...]
+    target: tuple[float, ...]
+    residual_exposures: tuple[float, float, float]
+
+
+def factor_hedge(
+    position: Sequence[KeyRateDuration],
+    hedges: Sequence[Sequence[KeyRateDuration]],
+    pca: CurvePCA,
+) -> FactorHedge:
+    r"""Solve for hedge amounts that leave no exposure to the first ``len(hedges)`` factors.
+
+    With :math:`E_{kh}` hedge :math:`h`'s exposure to factor :math:`k`
+    (:func:`factor_exposures`) and :math:`e_k` the position's, the amounts solve
+
+    .. math:: E\, n = -e
+
+    over factors :math:`1..H`: two hedges zero level and slope, three add curvature.
+
+    Raises
+    ------
+    ValueError
+        If there are not one to three hedges, the lengths do not match the PCA, or the
+        hedges cannot be told apart by these factors (the system is singular).
+
+    References
+    ----------
+    .. [1] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61
+       (hedging the three factors with as many bonds).
+    .. [2] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
+       empirical approaches to risk metrics and hedging.
+    """
+    count = len(hedges)
+    if not 1 <= count <= _FACTORS:
+        msg = f"a factor hedge uses one to {_FACTORS} hedges; received {count}"
+        raise ValueError(msg)
+    target = _exposures(_dv01_vector(position, pca), pca, count)
+    matrix = np.column_stack([_exposures(_dv01_vector(h, pca), pca, count) for h in hedges])
+    if np.linalg.matrix_rank(matrix) < count or np.linalg.cond(matrix) > _SINGULAR_CONDITION:
+        msg = (
+            "the hedges cannot be told apart by these factors (the system is singular): "
+            "choose hedges further apart in maturity"
+        )
+        raise ValueError(msg)
+    notionals = tuple(float(n) for n in np.linalg.solve(matrix, -target))
+    left = factor_exposures(combined_dv01s(position, hedges, notionals), pca)
+    return FactorHedge(
+        notionals=notionals,
+        matrix=tuple(tuple(float(x) for x in row) for row in matrix),
+        target=tuple(float(x) for x in target),
+        residual_exposures=left,
+    )
+
+
+def pnl_volatility(dv01s: Sequence[KeyRateDuration], pca: CurvePCA) -> float:
+    r"""Return the standard deviation of daily P&L, per 100 face, over the PCA's window.
+
+    .. math:: \sigma_P = \sqrt{d^\top S\, d}, \qquad S = V \Lambda V^\top
+
+    with all :math:`m` components, so this is exactly the sample standard deviation of
+    :math:`-\sum_t d_t\, \Delta Y_{it}` over the window's days: history replayed through the
+    position's DV01s, linear in the moves.
+
+    Raises
+    ------
+    ValueError
+        If there is not one DV01 per PCA tenor.
+
+    References
+    ----------
+    .. [1] Tuckman and Serrat, *Fixed Income Securities*, 3rd ed., the chapter on
+       empirical approaches to risk metrics and hedging.
+    .. [2] Jolliffe, *Principal Component Analysis*, 2nd ed., §2.1 (spectral decomposition).
+    """
+    d = _dv01_vector(dv01s, pca)
+    vectors = np.asarray(pca.loadings, dtype=np.float64).T  # m x m, columns are factors
+    covariance = vectors @ np.diag(np.asarray(pca.eigenvalues, dtype=np.float64)) @ vectors.T
+    return math.sqrt(max(float(d @ covariance @ d), 0.0))
+
+
 __all__ = [
     "MIN_OBSERVATIONS",
     "CommonTenors",
     "CurvePCA",
     "DroppedTenor",
+    "FactorHedge",
     "YieldHistory",
+    "combined_dv01s",
     "common_tenors",
     "curve_pca",
+    "factor_exposures",
+    "factor_hedge",
     "par_yield_dv01s",
+    "pnl_volatility",
     "quote_jacobian",
     "yield_history",
 ]

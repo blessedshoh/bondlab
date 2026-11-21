@@ -19,13 +19,17 @@ from bondlab.curves.interpolation import MonotoneConvex
 from bondlab.data.treasury import TENORS, Tenor, TreasuryDay, parse_treasury_csv, treasury_curve
 from bondlab.instruments.fixed_rate_bond import FixedRateBond
 from bondlab.pricing.curve_pricing import dirty_price_from_curve
-from bondlab.risk.bump import bond_curve_pricer
+from bondlab.risk.bump import KeyRateDuration, bond_curve_pricer
 from bondlab.risk.factors import (
     CurvePCA,
     YieldHistory,
+    combined_dv01s,
     common_tenors,
     curve_pca,
+    factor_exposures,
+    factor_hedge,
     par_yield_dv01s,
+    pnl_volatility,
     quote_jacobian,
     yield_history,
 )
@@ -248,3 +252,77 @@ def test_parallel_par_shift_equals_sum_of_par_dv01s() -> None:
     up = _rebuilt_price(bond, dict.fromkeys(TEN, H))
     down = _rebuilt_price(bond, dict.fromkeys(TEN, -H))
     assert sum(k.dv01 for k in dv01s) == pytest.approx((down - up) / (2.0 * H) * 1e-4, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# exposures, the factor hedge, and P&L risk
+# ---------------------------------------------------------------------------
+
+FIX_HISTORY = yield_history(FIXTURE, TEN)
+FIX_PCA = curve_pca(FIX_HISTORY)
+
+
+def _par_bond(label: str) -> tuple[KeyRateDuration, ...]:
+    tenor = TENORS[label]
+    bond = FixedRateBond.us_treasury(
+        issue_date=LAST.day,
+        maturity_date=tenor.maturity_from(LAST.day),
+        coupon_rate=LAST.yields[tenor],
+    )
+    return par_yield_dv01s(bond_curve_pricer(bond, LAST.day), BUILT, JACOBIAN)
+
+
+def _position() -> tuple[KeyRateDuration, ...]:
+    bond = _bond(date(2036, 11, 15), 0.04)
+    return par_yield_dv01s(bond_curve_pricer(bond, LAST.day), BUILT, JACOBIAN)
+
+
+def test_level_slope_hedge_leaves_no_level_or_slope_exposure() -> None:
+    position, two, ten = _position(), _par_bond("2 Yr"), _par_bond("10 Yr")
+    hedge = factor_hedge(position, [two, ten], FIX_PCA)
+    assert len(hedge.notionals) == 2
+    assert hedge.residual_exposures[:2] == pytest.approx((0.0, 0.0), abs=1e-9)
+    left = factor_exposures(combined_dv01s(position, [two, ten], hedge.notionals), FIX_PCA)
+    assert left[:2] == pytest.approx((0.0, 0.0), abs=1e-9)
+    # the system shown on the page: matrix . n = -target
+    lhs = np.asarray(hedge.matrix) @ np.asarray(hedge.notionals)
+    assert list(lhs) == pytest.approx([-x for x in hedge.target], abs=1e-12)
+
+
+def test_pnl_volatility_equals_replayed_history() -> None:
+    position = _position()
+    g = -np.asarray([k.dv01 for k in position])  # price change per +1 bp at each tenor
+    pnl = 10_000.0 * np.diff(_matrix(FIX_HISTORY), axis=0) @ g
+    assert pnl_volatility(position, FIX_PCA) == pytest.approx(float(np.std(pnl, ddof=1)), rel=1e-9)
+
+
+def test_exposure_is_the_dot_product_of_dv01s_and_scaled_loadings() -> None:
+    v = _loadings()
+    pca = curve_pca(_synthetic(v))
+    dv01s = tuple(
+        KeyRateDuration(pillar_date=date(2030 + i, 1, 1), duration=0.0, dv01=d)
+        for i, d in enumerate((0.02, 0.05, 0.08, 0.11))
+    )
+    d = np.array([0.02, 0.05, 0.08, 0.11])
+    expected = [
+        -SIGMA[k] * float(d @ (v[:, k] * np.sign(np.dot(pca.loadings[k], v[:, k]))))
+        for k in range(3)
+    ]
+    assert factor_exposures(dv01s, pca) == pytest.approx(expected, abs=1e-12)
+
+
+def test_nearly_collinear_hedges_are_refused() -> None:
+    two = _par_bond("2 Yr")
+    twin = tuple(
+        KeyRateDuration(pillar_date=k.pillar_date, duration=k.duration, dv01=2.0 * k.dv01)
+        for k in two
+    )
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        factor_hedge(_position(), [two, twin], FIX_PCA)
+
+
+def test_mismatched_lengths_are_refused() -> None:
+    with pytest.raises(ValueError, match=r"9.*10"):
+        factor_exposures(_position()[:9], FIX_PCA)
+    with pytest.raises(ValueError, match=r"9.*10"):
+        pnl_volatility(_position()[:9], FIX_PCA)
