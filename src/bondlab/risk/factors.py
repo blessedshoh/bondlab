@@ -258,7 +258,8 @@ def curve_pca(history: YieldHistory) -> CurvePCA:
     minimum = max(MIN_OBSERVATIONS, _OBSERVATIONS_PER_TENOR * m)
     if n_changes < minimum:
         msg = (
-            f"{n_changes} daily changes is too few for a PCA of {m} tenors; "
+            f"{n_changes} daily change{'' if n_changes == 1 else 's'} is too few "
+            f"for a PCA of {m} tenors; "
             f"at least {minimum} are needed (a longer window)"
         )
         raise ValueError(msg)

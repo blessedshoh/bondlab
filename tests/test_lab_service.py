@@ -469,7 +469,10 @@ def test_bond_beyond_the_kept_curve_gets_a_problem_not_an_error() -> None:
 
 def test_dropped_hedge_tenor_gets_a_problem() -> None:
     out = handle("pca", _pca_payload(history=_history(_without("10 Yr", everywhere=False))))
-    assert "10 Yr" in str(_map(out["position"])["problem"])
+    problem = str(_map(out["position"])["problem"])
+    assert "10 Yr" in problem
+    assert "['" not in problem  # written for a reader, not as a Python list
+    assert "1 Yr, 2 Yr" in problem
 
 
 def test_collinear_hedges_get_a_problem() -> None:

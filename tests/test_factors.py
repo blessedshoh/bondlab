@@ -203,6 +203,9 @@ def test_yield_history_and_pca_refuse_bad_input() -> None:
         tenors=SYN_TENORS,
         yields=tuple(tuple(0.04 + 1e-4 * ((i * (j + 1)) % 7) for j in range(4)) for i in range(60)),
     )
+    one = YieldHistory(days=short.days[:2], tenors=SYN_TENORS, yields=short.yields[:2])
+    with pytest.raises(ValueError, match=r"^1 daily change is too few"):
+        curve_pca(one)
     with pytest.raises(ValueError, match=r"59.*60"):
         curve_pca(short)
 

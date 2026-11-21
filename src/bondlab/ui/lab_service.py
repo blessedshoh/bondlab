@@ -907,7 +907,7 @@ def _check_hedges_kept(labels: Sequence[str], built: TreasuryCurve) -> None:
             choices = [t.label for t in built.used if t.label in _HEDGE_LABELS]
             msg = (
                 f"hedge tenor {label} was not published on every day of this window; "
-                f"choose from {choices}"
+                f"choose from {', '.join(choices)}"
             )
             raise PayloadError(msg)
 
