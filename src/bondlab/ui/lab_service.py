@@ -52,6 +52,18 @@ from bondlab.pricing.textbook import (
 from bondlab.pricing.yield_pricing import clean_price_from_yield, yield_from_clean_price
 from bondlab.risk.analytic import analytic_risk
 from bondlab.risk.bump import KeyRateDuration, bond_curve_pricer, key_rate_durations
+from bondlab.risk.factors import (
+    CurvePCA,
+    combined_dv01s,
+    common_tenors,
+    curve_pca,
+    factor_exposures,
+    factor_hedge,
+    par_yield_dv01s,
+    pnl_volatility,
+    quote_jacobian,
+    yield_history,
+)
 from bondlab.risk.hedge import dv01_hedge, key_rate_hedge, residual_key_rates
 from bondlab.time.frequency import Frequency
 from bondlab.ui.payloads import (
@@ -138,7 +150,13 @@ _LIMITS: Mapping[str, tuple[float, float]] = {
     "firstExerciseYear": (1, 100),
     "yearOfChange": (0, 99),
 }
-_MAX_ENTRIES: Mapping[str, int] = {"parYields": 30, "lowestRates": 30, "hedgeTenors": 14}
+_MAX_ENTRIES: Mapping[str, int] = {
+    "parYields": 30,
+    "lowestRates": 30,
+    "hedgeTenors": 14,
+    "days": 2700,  # ten years of business days, with room to spare
+    "tenors": 10,  # the ten candidate maturities, 3 months to 30 years
+}
 _RATE_RANGE = (-5.0, 50.0)  # a par yield, curve yield or tree rate, in percent
 
 
@@ -830,7 +848,204 @@ def _convertible_route(payload: Mapping[str, object]) -> Mapping[str, object]:
     }
 
 
+# ---------------------------------------------------------------------------
+# curve factors (PCA)
+# ---------------------------------------------------------------------------
+
+_HEDGE_LABELS = ("1 Yr", "2 Yr", "3 Yr", "5 Yr", "7 Yr", "10 Yr", "20 Yr", "30 Yr")
+
+
+def _history_days(spec: Mapping[str, object]) -> tuple[list[TreasuryDay], list[Tenor]]:
+    """Read the window's stored days; a null cell means the Treasury did not publish it."""
+    raw_days = _list(spec, "days")
+    labels = [str(t) for t in _list(spec, "tenors")]
+    rows = field_sequence(spec, "yields")
+    for label in labels:
+        if label not in TENORS:
+            msg = f"unknown maturity {label!r}; known: {list(TENORS)}"
+            raise PayloadError(msg)
+    if len(set(labels)) != len(labels):
+        msg = f"a maturity appears twice in {labels}"
+        raise PayloadError(msg)
+    if len(rows) != len(raw_days):
+        msg = f"{len(rows)} rows of yields for {len(raw_days)} days"
+        raise PayloadError(msg)
+    days: list[TreasuryDay] = []
+    for text, row in zip(raw_days, rows, strict=True):
+        try:
+            day = date.fromisoformat(str(text))
+        except ValueError as error:
+            msg = f"{text!r} is not a date (YYYY-MM-DD)"
+            raise PayloadError(msg) from error
+        if not isinstance(row, list) or len(row) != len(labels):
+            msg = f"{day}: needs one yield (or null) for each of {labels}"
+            raise PayloadError(msg)
+        yields = {
+            TENORS[label]: _pct(_rate(value, f"{day} yield for {label}"))
+            for label, value in zip(labels, row, strict=True)
+            if value is not None
+        }
+        days.append(TreasuryDay(day=day, yields=yields))
+    return days, sorted((TENORS[label] for label in labels), key=lambda t: t.sort_key)
+
+
+def _hedge_labels(payload: Mapping[str, object]) -> list[str]:
+    labels = [str(t) for t in _list(payload, "hedgeTenors")]
+    if len(labels) != 2 or len(set(labels)) != 2:  # noqa: PLR2004 - level and slope
+        msg = f"the factor hedge uses exactly two different hedge tenors; received {labels}"
+        raise PayloadError(msg)
+    for label in labels:
+        if label not in _HEDGE_LABELS:
+            msg = f"hedge tenor {label!r} is not one of {list(_HEDGE_LABELS)}"
+            raise PayloadError(msg)
+    return labels
+
+
+def _check_hedges_kept(labels: Sequence[str], built: TreasuryCurve) -> None:
+    for label in labels:
+        if TENORS[label] not in built.used:
+            choices = [t.label for t in built.used if t.label in _HEDGE_LABELS]
+            msg = (
+                f"hedge tenor {label} was not published on every day of this window; "
+                f"choose from {choices}"
+            )
+            raise PayloadError(msg)
+
+
+def _factor_row(
+    name: str,
+    hedges: Sequence[tuple[str, float]],
+    dv01s: Sequence[KeyRateDuration],
+    pca: CurvePCA,
+    face: float,
+) -> Mapping[str, object]:
+    scale = face / 100.0
+    return {
+        "name": name,
+        "hedges": [{"tenor": label, "face": n * face} for label, n in hedges],
+        "exposures": [e * scale for e in factor_exposures(dv01s, pca)],
+        "dailyRisk": pnl_volatility(dv01s, pca) * scale,
+    }
+
+
+def _factor_position(
+    payload: Mapping[str, object], pca: CurvePCA, built: TreasuryCurve, last: TreasuryDay
+) -> Mapping[str, object]:
+    """Return the bond section: exposures and the hedge comparison, or why there are none.
+
+    Problems the window causes (the bond outruns the window's curve, a hedge tenor was
+    dropped, the hedges cannot be told apart) come back as ``problem`` so the PCA itself
+    still shows; malformed input is still refused.
+    """
+    spec = field_mapping(payload, "position")
+    face = _num(payload, "faceAmount")
+    labels = _hedge_labels(payload)
+    day = last.day
+    bond, settlement = _position_bond(spec, day)
+    curve = built.curve
+    try:
+        _check_within_curve(bond, settlement, curve)
+        _check_hedges_kept(labels, built)
+        jacobian = quote_jacobian(built)
+        position = par_yield_dv01s(bond_curve_pricer(bond, settlement), built, jacobian)
+        hedge_bonds = [
+            FixedRateBond.us_treasury(
+                issue_date=day,
+                maturity_date=TENORS[label].maturity_from(day),
+                coupon_rate=last.yields[TENORS[label]],
+            )
+            for label in labels
+        ]
+        hedges = [par_yield_dv01s(bond_curve_pricer(b, day), built, jacobian) for b in hedge_bonds]
+        maturity = bond.schedule.periods[-1].payment_date
+        near = min(
+            range(len(labels)),
+            key=lambda i: abs((TENORS[labels[i]].maturity_from(day) - maturity).days),
+        )
+        dv01_n = dv01_hedge(
+            position_dv01=sum(k.dv01 for k in position),
+            hedge_dv01=sum(k.dv01 for k in hedges[near]),
+        )
+        key_rate = key_rate_hedge(
+            position, hedges, [TENORS[label].maturity_from(day) for label in labels]
+        )
+        factor = factor_hedge(position, hedges, pca)
+    except (PayloadError, ValueError) as error:
+        return {"problem": str(error)}
+    pairs = list(zip(labels, key_rate.notionals, strict=True))
+    return {
+        "settlement": settlement.isoformat(),
+        "faceAmount": face,
+        "dv01s": [
+            {"tenor": t.label, "dv01": k.dv01 * face / 100.0}
+            for t, k in zip(built.used, position, strict=True)
+        ],
+        "exposures": [e * face / 100.0 for e in factor_exposures(position, pca)],
+        "system": {
+            "matrix": [list(row) for row in factor.matrix],
+            "target": list(factor.target),
+        },
+        "rows": [
+            _factor_row("unhedged", [], position, pca, face),
+            _factor_row(
+                "dv01",
+                [(labels[near], dv01_n)],
+                combined_dv01s(position, [hedges[near]], [dv01_n]),
+                pca,
+                face,
+            ),
+            _factor_row(
+                "key-rate", pairs, combined_dv01s(position, hedges, key_rate.notionals), pca, face
+            ),
+            _factor_row(
+                "level-slope",
+                list(zip(labels, factor.notionals, strict=True)),
+                combined_dv01s(position, hedges, factor.notionals),
+                pca,
+                face,
+            ),
+        ],
+    }
+
+
+def _pca_route(payload: Mapping[str, object]) -> Mapping[str, object]:
+    days, candidates = _history_days(field_mapping(payload, "history"))
+    chosen = common_tenors(days, candidates)
+    pca = curve_pca(yield_history(days, chosen.kept))
+    last = days[-1]
+    built = treasury_curve(
+        TreasuryDay(day=last.day, yields={t: last.yields[t] for t in chosen.kept}),
+        _scheme(payload),
+    )
+    position = payload.get("position")
+    return {
+        "day": last.day.isoformat(),
+        "from": days[0].day.isoformat(),
+        "observations": pca.observations,
+        "tenors": [
+            {"tenor": t.label, "years": built.curve.time_to(t.maturity_from(last.day))}
+            for t in pca.tenors
+        ],
+        "dropped": [
+            {"tenor": d.tenor.label, "firstMissing": d.first_missing.isoformat()}
+            for d in chosen.dropped
+        ],
+        "eigenvalues": list(pca.eigenvalues),
+        "explained": list(pca.explained),
+        "dailySd": list(pca.daily_sd[:3]),
+        "loadings": [list(pca.loadings[k]) for k in range(3)],
+        "moves": {
+            "days": [d.isoformat() for d in pca.move_days],
+            "level": list(pca.paths[0]),
+            "slope": list(pca.paths[1]),
+            "curvature": list(pca.paths[2]),
+        },
+        "position": None if position is None else _factor_position(payload, pca, built, last),
+    }
+
+
 ROUTES: Mapping[str, Callable[[Mapping[str, object]], Mapping[str, object]]] = {
+    "pca": lambda p: _engine(lambda: _pca_route(p)),
     "treasury-curve": lambda p: _engine(lambda: _treasury_curve_route(p)),
     "bond": lambda p: _engine(lambda: _bond_route(p)),
     "hedge": lambda p: _engine(lambda: _hedge_route(p)),

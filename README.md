@@ -74,6 +74,7 @@ your answers with bondlab on the workbook's cases and on random inputs:
 | Uzbekistan | Dedicated module for UMFS bonds and bills: the 182-day coupon roll, T+2, 1,000,000 sum nominal, and the CBU yield curve |
 | Bumped risk | Key rate durations, parallel and non-parallel scenario shocks |
 | Hedging | DV01 hedge, key-rate hedge (one instrument per pillar, singular systems refused), residual key-rate risk |
+| Curve factors | PCA of daily Treasury par-yield changes (level, slope, curvature), par-yield DV01s, factor exposures, a level/slope hedge and historical P&L risk |
 | Treasury data | Parser for the Treasury's daily par yield CSVs (every format since 1990) and curve construction from one day |
 | Coursework models | Kalotay-Williams-Fabozzi rate tree for callable and putable bonds, Cox-Ross-Rubinstein convertible bond tree, textbook pricing, duration, tangent and bootstrapping, all tested against the original workbooks |
 

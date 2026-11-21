@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from bondlab.data.treasury import parse_treasury_csv
+from bondlab.data.treasury import TENORS, parse_treasury_csv
+from bondlab.risk.factors import curve_pca, yield_history
 from bondlab.ui.payloads import PayloadError
 from bondlab.ui.service import handle
 
@@ -382,3 +383,121 @@ def test_nelson_siegel_overlay_is_on_the_zero_line_basis() -> None:
         row = _map(point)
         continuous = _num(row["zeroContinuous"]) / 100.0
         assert _num(row["zero"]) == pytest.approx(200.0 * (math.exp(continuous / 2.0) - 1.0))
+
+
+# ---------------------------------------------------------------------------
+# curve factors
+# ---------------------------------------------------------------------------
+
+PCA_LABELS = ["3 Mo", "6 Mo", "1 Yr", "2 Yr", "3 Yr", "5 Yr", "7 Yr", "10 Yr", "20 Yr", "30 Yr"]
+PCA_DAYS = sorted(
+    parse_treasury_csv((GOLDEN / "treasury_2019_2023_pca.csv").read_text(encoding="utf-8")),
+    key=lambda d: d.day,
+)[-260:]
+
+
+def _history(rows: list[list[float | None]] | None = None) -> dict[str, object]:
+    table: list[list[float | None]] = rows or [
+        [d.yields[TENORS[label]] * 100.0 for label in PCA_LABELS] for d in PCA_DAYS
+    ]
+    return {"days": [d.day.isoformat() for d in PCA_DAYS], "tenors": PCA_LABELS, "yields": table}
+
+
+def _pca_payload(**changes: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "history": _history(),
+        "scheme": "MonotoneConvex",
+        "position": {"preset": "UST", "coupon": 4.0, "maturity": "2033-11-15"},
+        "faceAmount": 1_000_000,
+        "hedgeTenors": ["2 Yr", "10 Yr"],
+    }
+    payload.update(changes)
+    return payload
+
+
+def _without(label: str, *, everywhere: bool) -> list[list[float | None]]:
+    col = PCA_LABELS.index(label)
+    rows: list[list[float | None]] = [
+        [d.yields[TENORS[lab]] * 100.0 for lab in PCA_LABELS] for d in PCA_DAYS
+    ]
+    for i, row in enumerate(rows):
+        if everywhere or i == 100:
+            row[col] = None
+    return rows
+
+
+def test_pca_route_returns_the_engine_numbers() -> None:
+    out = handle("pca", _pca_payload())
+    expected = curve_pca(yield_history(PCA_DAYS, [TENORS[label] for label in PCA_LABELS]))
+    assert out["eigenvalues"] == list(expected.eigenvalues)
+    assert sum(_num(x) for x in _list(out["explained"])) == pytest.approx(1.0, abs=1e-12)
+    assert out["observations"] == 259
+    assert out["day"] == PCA_DAYS[-1].day.isoformat()
+    assert out["from"] == PCA_DAYS[0].day.isoformat()
+    assert [_map(t)["tenor"] for t in _list(out["tenors"])] == PCA_LABELS
+    assert out["dropped"] == []
+    moves = _map(out["moves"])
+    assert len(_list(moves["days"])) == len(_list(moves["level"])) == 259
+    position = _map(out["position"])
+    rows = [_map(r) for r in _list(position["rows"])]
+    assert [r["name"] for r in rows] == ["unhedged", "dv01", "key-rate", "level-slope"]
+    level_slope = [_num(x) for x in _list(rows[3]["exposures"])]
+    assert level_slope[:2] == pytest.approx([0.0, 0.0], abs=1e-6)
+    assert len(_list(rows[1]["hedges"])) == 1
+    assert _map(_list(rows[1]["hedges"])[0])["tenor"] == "10 Yr"  # nearest the 2033 bond
+    assert _num(rows[3]["dailyRisk"]) < _num(rows[0]["dailyRisk"])
+
+
+def test_dropped_tenors_are_named() -> None:
+    out = handle("pca", _pca_payload(history=_history(_without("20 Yr", everywhere=False))))
+    assert out["dropped"] == [{"tenor": "20 Yr", "firstMissing": PCA_DAYS[100].day.isoformat()}]
+    assert "20 Yr" not in [_map(t)["tenor"] for t in _list(out["tenors"])]
+
+
+def test_bond_beyond_the_kept_curve_gets_a_problem_not_an_error() -> None:
+    out = handle(
+        "pca",
+        _pca_payload(
+            history=_history(_without("30 Yr", everywhere=True)),
+            position={"preset": "UST", "coupon": 4.0, "maturity": "2051-11-15"},
+        ),
+    )
+    assert out["eigenvalues"]
+    problem = str(_map(out["position"])["problem"])
+    assert "2051" in problem
+
+
+def test_dropped_hedge_tenor_gets_a_problem() -> None:
+    out = handle("pca", _pca_payload(history=_history(_without("10 Yr", everywhere=False))))
+    assert "10 Yr" in str(_map(out["position"])["problem"])
+
+
+def test_collinear_hedges_get_a_problem() -> None:
+    # Every tenor moves by exactly the same amount every day: only the level factor is
+    # real, so no pair of hedges can be told apart by level and slope.
+    flat: list[list[float | None]] = [
+        [4.0 + 0.01 * ((i * 7) % 13)] * len(PCA_LABELS) for i in range(len(PCA_DAYS))
+    ]
+    out = handle("pca", _pca_payload(history=_history(flat), hedgeTenors=["1 Yr", "2 Yr"]))
+    assert "cannot be told apart" in str(_map(out["position"])["problem"])
+
+
+def test_pca_route_bounds() -> None:
+    def refused(payload: dict[str, object]) -> None:
+        with pytest.raises(PayloadError):
+            handle("pca", payload)
+
+    many = {"days": ["2020-01-01"] * 2701, "tenors": PCA_LABELS, "yields": [[4.0] * 10] * 2701}
+    refused(_pca_payload(history=many))
+    wide = _history()
+    wide["tenors"] = [*PCA_LABELS, "1 Mo"]
+    refused(_pca_payload(history=wide))
+    refused(_pca_payload(hedgeTenors=["10 Yr"]))
+    refused(_pca_payload(hedgeTenors=["1 Mo", "10 Yr"]))
+    refused(_pca_payload(hedgeTenors=["10 Yr", "10 Yr"]))
+    hot = _history()
+    rows = list(_list(hot["yields"]))
+    rows[5] = [99.0] * 10
+    hot["yields"] = rows
+    refused(_pca_payload(history=hot))
+    assert handle("pca", _pca_payload(position=None))["position"] is None
