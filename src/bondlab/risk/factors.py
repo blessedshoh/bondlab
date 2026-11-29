@@ -268,10 +268,13 @@ def curve_pca(history: YieldHistory) -> CurvePCA:
     n_changes = len(history.days) - 1
     minimum = max(MIN_OBSERVATIONS, _OBSERVATIONS_PER_TENOR * m)
     if n_changes < minimum:
+        # Facts only: whether a longer window exists depends on where the caller's data
+        # starts, which this module cannot know.
+        span = f" from {history.days[0]} to {history.days[-1]}" if history.days else ""
         msg = (
-            f"{n_changes} daily change{'' if n_changes == 1 else 's'} is too few "
+            f"{n_changes} daily change{'' if n_changes == 1 else 's'}{span} is too few "
             f"for a PCA of {m} tenors; "
-            f"at least {minimum} are needed (a longer window)"
+            f"at least {minimum} are needed"
         )
         raise ValueError(msg)
     levels = np.asarray(history.yields, dtype=np.float64)

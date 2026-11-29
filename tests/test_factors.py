@@ -204,10 +204,25 @@ def test_yield_history_and_pca_refuse_bad_input() -> None:
         yields=tuple(tuple(0.04 + 1e-4 * ((i * (j + 1)) % 7) for j in range(4)) for i in range(60)),
     )
     one = YieldHistory(days=short.days[:2], tenors=SYN_TENORS, yields=short.yields[:2])
-    with pytest.raises(ValueError, match=r"^1 daily change is too few"):
+    first, second = (d.isoformat() for d in one.days)
+    with pytest.raises(ValueError, match=rf"^1 daily change from {first} to {second} is too few"):
         curve_pca(one)
     with pytest.raises(ValueError, match=r"59.*60"):
         curve_pca(short)
+
+
+def test_too_few_changes_states_the_facts_without_advice() -> None:
+    """The core cannot know whether a longer window exists, so it does not suggest one.
+
+    For a curve day in early 1990 no longer window exists (the stored data starts on
+    1990-01-02); the caller, which knows where its data starts, gives the advice.
+    """
+    row = tuple(0.04 for _ in SYN_TENORS)
+    days = _business_days(date(1990, 1, 2), 5)
+    with pytest.raises(ValueError, match="too few") as raised:
+        curve_pca(YieldHistory(days=days, tenors=SYN_TENORS, yields=tuple(row for _ in days)))
+    assert "longer window" not in str(raised.value)
+    assert str(raised.value).endswith("at least 60 are needed")
 
 
 # ---------------------------------------------------------------------------
