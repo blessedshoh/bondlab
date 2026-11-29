@@ -45,6 +45,13 @@ __all__ = [
 
 _BASIS_POINT = 1e-4
 _DEFAULT_BUMP = 1e-4
+# Key-rate shocks default to a hundredth of a basis point. With a non-local scheme such as
+# monotone convex, a full 1 bp single-pillar shift can trip the scheme's limiter, so the
+# key-rate DV01s stop adding up to the all-pillar DV01 (about 0.4% on a 10-year note off a
+# real Treasury curve). At 0.01 bp they add up to 1e-6, and price changes stay far above
+# rounding noise. Parallel duration and convexity keep 1 bp: convexity is a second
+# difference, which a 0.01 bp step would drown in rounding.
+_KEY_RATE_BUMP = 1e-6
 
 CurvePricer = Callable[[DiscountCurve], float]
 
@@ -139,9 +146,19 @@ def curve_convexity(
 
 
 def key_rate_durations(
-    pricer: CurvePricer, curve: DiscountCurve, *, bump: float = _DEFAULT_BUMP
+    pricer: CurvePricer, curve: DiscountCurve, *, bump: float = _KEY_RATE_BUMP
 ) -> tuple[KeyRateDuration, ...]:
-    """Return the sensitivity to a shock at each curve pillar in turn.
+    r"""Return the sensitivity to a shock at each curve pillar in turn.
+
+    .. math::
+        D_i = \frac{P(z_i - h) - P(z_i + h)}{2 P_0 h}, \qquad
+        \mathrm{DV01}_i = \frac{P(z_i - h) - P(z_i + h)}{2h} \times 10^{-4}
+
+    The DV01 is always quoted per basis point, whatever the step ``h``. The default step
+    is 0.01 bp, not 1 bp: the key-rate DV01s are the partial derivatives of the price, so
+    they must add up to the DV01 of shifting every pillar at once, and with a non-local
+    scheme such as monotone convex a 1 bp single-pillar shift is large enough to trip the
+    scheme's limiter and break that sum (see the note on ``_KEY_RATE_BUMP``).
 
     Each pillar's zero rate is shocked in isolation and the curve is re-fitted, so the
     shock's shape between pillars is whatever the interpolation scheme implies rather
@@ -150,9 +167,10 @@ def key_rate_durations(
     two coincide, and with a non-local scheme the interpolation-implied shape is the one
     the curve would actually take if that quote moved.
 
-    The key rate durations sum to approximately the parallel duration; they do not sum
-    to it exactly, because a set of single-pillar shocks re-fitted under a non-local
-    scheme is not the same object as one parallel shock.
+    The key rate durations sum to the duration for shifting every pillar's zero rate by
+    the same amount. That is close to, but not the same as, :func:`curve_duration`, which
+    shifts the whole continuous zero curve: between pillars the two shocks differ by
+    whatever the interpolation scheme implies.
 
     References
     ----------

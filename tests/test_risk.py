@@ -217,6 +217,49 @@ def test_key_rate_durations_sum_to_approximately_the_parallel_duration() -> None
     assert sum(k.duration for k in krds) == pytest.approx(curve_duration(pricer, curve), rel=1e-3)
 
 
+def _inverted_curve(scheme: InterpolationScheme) -> DiscountCurve:
+    """Return a 2023-style inverted, humped curve: the shape that trips the limiter."""
+    reference = date(2026, 8, 3)
+    tenors = (0.25, 0.5, 1, 2, 3, 5, 7, 10, 20, 30)
+    pillars = [reference + timedelta(days=int(365 * y)) for y in tenors]
+    zeros = [0.0545, 0.0552, 0.0540, 0.0495, 0.0462, 0.0431, 0.0425, 0.0418, 0.0446, 0.0430]
+    return DiscountCurve.from_zero_rates(
+        reference_date=reference,
+        pillar_dates=pillars,
+        zero_rates=zeros,
+        compounding=Compounding.CONTINUOUS,
+        frequency=Frequency.ANNUAL,
+        day_count=Act365Fixed(),
+        scheme=scheme,
+    )
+
+
+@pytest.mark.parametrize("scheme", [LinearOnLogDiscount(), MonotoneConvex()], ids=type)
+@pytest.mark.parametrize("bond", BONDS[:2], ids=lambda b: str(b.maturity_date))
+def test_key_rate_dv01s_add_up_to_the_all_pillar_dv01(
+    bond: FixedRateBond, scheme: InterpolationScheme
+) -> None:
+    r"""The key-rate DV01s are a gradient, so they must add up to the all-pillar DV01.
+
+    Shifting every pillar by :math:`h` moves the price by
+    :math:`\sum_i \partial P/\partial z_i \cdot h` to first order: the directional
+    derivative along :math:`(1, \dots, 1)` is the sum of the partials. The oracle is that
+    all-pillar shift, priced directly with a tiny step. With a non-local scheme a 1 bp
+    single-pillar shift is not small enough for this (monotone convex's limiter bends
+    the curve differently for one large shift than for the sum of its parts), which is
+    the bug this test pins down.
+    """
+    curve = _inverted_curve(scheme)
+    pricer = bond_curve_pricer(bond, SETTLEMENT)
+    n = len(curve.pillar_dates)
+    h = 1e-7
+    up = pricer(curve.with_pillar_shifts([h] * n))
+    down = pricer(curve.with_pillar_shifts([-h] * n))
+    all_pillar_dv01 = (down - up) / (2 * h) * 1e-4
+    krds = key_rate_durations(pricer, curve)
+    assert sum(k.dv01 for k in krds) == pytest.approx(all_pillar_dv01, rel=1e-6)
+
+
 def test_key_rate_duration_concentrates_on_the_pillars_bracketing_maturity() -> None:
     """Exposure sits on the two pillars that straddle the redemption, and nowhere beyond.
 
