@@ -62,6 +62,11 @@ _BASIS_POINTS = 10_000.0
 _BUMP = 1e-6
 _PER_BASIS_POINT = 1e-4
 _SINGULAR_CONDITION = 1e12  # the threshold risk/hedge.py uses for key-rate hedges
+# A factor whose eigenvalue is below this share of level's has no variance in the window:
+# it is eigensolver roundoff (about 1e-16 relative), whose size and direction differ by
+# platform. Real slope and curvature factors sit around 1e-2 of level, far above it.
+_NEGLIGIBLE_VARIANCE = 1e-12
+_FACTOR_NAMES = ("level", "slope", "curvature")
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,18 +541,32 @@ def factor_hedge(
     Raises
     ------
     ValueError
-        If there are not one to three hedges, the lengths do not match the PCA, or the
-        hedges cannot be told apart by these factors (the system is singular).
+        If there are not one to three hedges, the lengths do not match the PCA, one of
+        the first ``len(hedges)`` factors has no variance in the window (its eigenvalue
+        is below ``1e-12`` of level's, i.e. rounding), or the hedges cannot be told apart
+        by these factors (the system is singular).
 
     References
     ----------
     .. [1] Litterman and Scheinkman (1991), *Journal of Fixed Income* 1(1), 54-61
        (hedging the three factors with as many bonds).
+    .. [2] Jolliffe, *Principal Component Analysis*, 2nd ed., §2.1 (a component's
+       variance is its eigenvalue, so a zero eigenvalue is a direction the data never
+       moves in).
     """
     count = len(hedges)
     if not 1 <= count <= _FACTORS:
         msg = f"a factor hedge uses one to {_FACTORS} hedges; received {count}"
         raise ValueError(msg)
+    for k in range(1, count):
+        if pca.eigenvalues[k] <= _NEGLIGIBLE_VARIANCE * pca.eigenvalues[0]:
+            msg = (
+                "the hedges cannot be told apart by these factors: "
+                f"{_FACTOR_NAMES[k]} has no variance in this window "
+                f"(eigenvalue {pca.eigenvalues[k]:.3g} bp² against level's "
+                f"{pca.eigenvalues[0]:.3g}), so there is nothing to hedge it against"
+            )
+            raise ValueError(msg)
     target = _exposures(_dv01_vector(position, pca), pca, count)
     matrix = np.column_stack([_exposures(_dv01_vector(h, pca), pca, count) for h in hedges])
     if np.linalg.matrix_rank(matrix) < count or np.linalg.cond(matrix) > _SINGULAR_CONDITION:

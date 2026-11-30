@@ -339,6 +339,23 @@ def test_nearly_collinear_hedges_are_refused() -> None:
         factor_hedge(_position(), [two, twin], FIX_PCA)
 
 
+def test_a_factor_with_only_rounding_variance_cannot_be_hedged() -> None:
+    """A slope eigenvalue of 1e-14 of level's is rounding noise, not a factor.
+
+    When every yield moves together, only level is real; the slope eigenvalue that
+    comes out of the eigensolver is roundoff, and its size and eigenvector differ by
+    platform and BLAS build. Hedging against it must be refused outright, rather than
+    left to whether that noise happens to make the 2 x 2 system look singular.
+    """
+    from dataclasses import replace  # noqa: PLC0415
+
+    level = FIX_PCA.eigenvalues[0]
+    noise = (level, level * 1e-14, level * 1e-16, *(0.0 for _ in FIX_PCA.eigenvalues[3:]))
+    degenerate = replace(FIX_PCA, eigenvalues=noise)
+    with pytest.raises(ValueError, match=r"cannot be told apart.*slope"):
+        factor_hedge(_position(), [_par_bond("2 Yr"), _par_bond("10 Yr")], degenerate)
+
+
 def test_mismatched_lengths_are_refused() -> None:
     with pytest.raises(ValueError, match=r"9.*10"):
         factor_exposures(_position()[:9], FIX_PCA)
