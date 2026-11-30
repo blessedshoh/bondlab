@@ -16,6 +16,13 @@ Where the two libraries disagree by construction the test says so rather than lo
 a tolerance silently: QuantLib's ``BondFunctions.yield_`` defaults to a compounded
 convention throughout, so the comparison is made against ``YieldConvention.true_yield``
 rather than ``street``, which differs inside the final coupon period.
+
+The oracle bonds are built on the **unadjusted** coupon schedule, for both accrual and
+payment. Treasuries accrue between nominal coupon dates (a coupon due on a Sunday still
+closes its period on that Sunday), and Street price/yield arithmetic counts periods on the
+same nominal dates. Rolling the accrual dates to business days, as an earlier version of
+this file did, made QuantLib accrue 167 days instead of 169 across 2026-02-15 (a Sunday,
+before Presidents' Day) and disagree with the Treasury's own convention, not with bondlab.
 """
 
 from datetime import date
@@ -63,6 +70,13 @@ def _ql_date(d: date) -> object:
     return ql.Date(d.day, d.month, d.year)
 
 
+def _ql_clean(price: float) -> object:
+    """Return a clean price as the oracle takes it: a ``BondPrice`` if QuantLib has one."""
+    if hasattr(ql, "BondPrice"):
+        return ql.BondPrice(price, ql.BondPrice.Clean)
+    return price
+
+
 def _ql_bond(
     issue: date,
     maturity: date,
@@ -71,18 +85,27 @@ def _ql_bond(
     day_counter: object,
     calendar: object,
     settlement_days: int,
+    *,
+    payment_convention: object = None,
 ) -> object:
+    """Return the oracle bond: accrual on nominal dates; payments nominal unless told otherwise.
+
+    Yield arithmetic (Street convention) counts periods on nominal dates, so the yield
+    tests keep payments unadjusted. Curve pricing discounts each cash flow to the day it
+    is actually paid, rolled to a business day, so the curve test passes ``ql.Following``.
+    """
     schedule = ql.Schedule(
         _ql_date(issue),
         _ql_date(maturity),
         ql.Period(frequency),
         calendar,
-        ql.Following,
+        ql.Unadjusted,  # accrual on nominal coupon dates (see the module notes)
         ql.Unadjusted,
         ql.DateGeneration.Backward,
         True,  # noqa: FBT003 - QuantLib's positional endOfMonth flag
     )
-    return ql.FixedRateBond(settlement_days, 100.0, schedule, [coupon], day_counter)
+    paid = ql.Unadjusted if payment_convention is None else payment_convention
+    return ql.FixedRateBond(settlement_days, 100.0, schedule, [coupon], day_counter, paid)
 
 
 TREASURY_CASES = [
@@ -156,7 +179,7 @@ def test_yield_parity(issue: date, maturity: date, coupon: float, settle: date, 
     )
     expected = ql.BondFunctions.bondYield(
         oracle,
-        clean,
+        _ql_clean(clean),
         ql.ActualActual(ql.ActualActual.ISMA),
         ql.Compounded,
         ql.Semiannual,
@@ -237,9 +260,17 @@ def test_z_spread_parity() -> None:
         z_spread,
     )
 
-    reference = date(2026, 8, 3)
-    years = [1, 2, 3, 5, 7, 10]
-    zeros = [0.0440, 0.0445, 0.0450, 0.0455, 0.0460, 0.0465]
+    # Issue and maturity are both business days. bondlab's Treasury preset leaves the
+    # redemption date unadjusted (a separate, documented convention from the coupons'),
+    # and QuantLib has one payment convention for every flow, so a maturity on a weekend
+    # would compare that convention choice rather than the z-spread arithmetic.
+    reference = date(2026, 8, 4)
+    maturity = date(2036, 8, 4)
+    # The 12-year pillar keeps the bond's last cash flow (10.008 years out, after two leap
+    # days) inside both curves: neither library extrapolates, so neither's extrapolation
+    # rule is being compared.
+    years = [1, 2, 3, 5, 7, 10, 12]
+    zeros = [0.0440, 0.0445, 0.0450, 0.0455, 0.0460, 0.0465, 0.0470]
     curve = DiscountCurve.from_zero_rates(
         reference_date=reference,
         pillar_dates=[reference + timedelta(days=365 * y) for y in years],
@@ -250,32 +281,38 @@ def test_z_spread_parity() -> None:
         scheme=LinearOnLogDiscount(),
     )
     bond = FixedRateBond.us_treasury(
-        issue_date=reference, maturity_date=date(2036, 8, 3), coupon_rate=0.0455
+        issue_date=reference, maturity_date=maturity, coupon_rate=0.0455
     )
     price = clean_price_from_curve(bond, curve, reference)
 
+    # The same curve in QuantLib: discount factors e^{-z t} at the same pillars, from 1 at
+    # the reference date, interpolated log-linearly. That is exactly LinearOnLogDiscount.
+    # (A ZeroCurve with Linear interpolation is linear in the zero rate instead, a
+    # different curve between pillars, which an earlier version of this test compared
+    # against: it priced the bond about 0.9 bp of spread away.)
+    from math import exp  # noqa: PLC0415
+
     ql.Settings.instance().evaluationDate = _ql_date(reference)
-    ql_curve = ql.ZeroCurve(
+    ql_curve = ql.DiscountCurve(
         [_ql_date(reference), *[_ql_date(reference + timedelta(days=365 * y)) for y in years]],
-        [zeros[0], *zeros],
+        [1.0, *[exp(-z * y) for z, y in zip(zeros, years, strict=True)]],
         ql.Actual365Fixed(),
         ql.UnitedStates(ql.UnitedStates.GovernmentBond),
-        ql.Linear(),
-        ql.Continuous,
-        ql.Annual,
+        ql.LogLinear(),
     )
     oracle = _ql_bond(
         reference,
-        date(2036, 8, 3),
+        maturity,
         0.0455,
         2,
         ql.ActualActual(ql.ActualActual.ISMA),
         ql.UnitedStates(ql.UnitedStates.GovernmentBond),
         1,
+        payment_convention=ql.Following,  # a curve discounts to the actual payment day
     )
     expected = ql.BondFunctions.zSpread(
         oracle,
-        price,
+        _ql_clean(price),
         ql_curve,
         ql.Actual365Fixed(),
         ql.Continuous,
