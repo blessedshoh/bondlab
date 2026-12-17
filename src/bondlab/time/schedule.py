@@ -225,10 +225,21 @@ class Schedule:
             penultimate_coupon_date=penultimate_coupon_date,
         )
 
+        cycle: _Cycle | None
         if frequency is Frequency.ONCE:
             unadjusted = [effective_date, maturity_date]
+            cycle = None
         else:
             unadjusted = _regular_dates(
+                effective_date=effective_date,
+                maturity_date=maturity_date,
+                frequency=frequency,
+                date_generation=date_generation,
+                end_of_month=end_of_month,
+                first_coupon_date=first_coupon_date,
+                penultimate_coupon_date=penultimate_coupon_date,
+            )
+            cycle = _roll_cycle(
                 effective_date=effective_date,
                 maturity_date=maturity_date,
                 frequency=frequency,
@@ -240,11 +251,10 @@ class Schedule:
 
         periods = _build_periods(
             unadjusted=unadjusted,
-            frequency=frequency,
             calendar=calendar,
             business_day_convention=business_day_convention,
             termination_business_day_convention=termination_business_day_convention,
-            end_of_month=end_of_month,
+            cycle=cycle,
         )
         return cls(
             periods=tuple(periods),
@@ -356,30 +366,84 @@ def _roll_forward(start: date, end: date, months: int, *, end_of_month: bool) ->
     return dates
 
 
+@dataclass(frozen=True, slots=True)
+class _Cycle:
+    """The roll cycle a schedule's regular dates lie on: the anchor moved whole periods.
+
+    The cycle date ``k`` periods from the anchor is ``add_months(anchor, months * k)``,
+    with the end-of-month rule taken from the **anchor** (ISDA 2006 Definitions, Section
+    4.13): a cycle rolled from Aug 30 meets Feb 28 by clipping and is still the Aug-30
+    cycle, so Aug 30 to Feb 28 is a whole period. Taking the rule from each period's end
+    instead would read that Feb 28 as a month-end cycle date.
+    """
+
+    anchor: date
+    months: int
+    end_of_month: bool
+
+    def at(self, k: int) -> date:
+        """Return the cycle date ``k`` whole periods from the anchor (negative: before)."""
+        return add_months(self.anchor, self.months * k, preserve_end_of_month=self.end_of_month)
+
+    def index_at_or_before(self, d: date) -> int:
+        """Return the largest ``k`` whose cycle date is on or before ``d``."""
+        months_apart = (d.year - self.anchor.year) * 12 + d.month - self.anchor.month
+        k = months_apart // self.months + 1
+        while self.at(k) > d:
+            k -= 1
+        return k
+
+    def holds(self, d: date) -> bool:
+        """Return whether ``d`` is a cycle date."""
+        return self.at(self.index_at_or_before(d)) == d
+
+
+def _roll_cycle(
+    *,
+    effective_date: date,
+    maturity_date: date,
+    frequency: Frequency,
+    date_generation: DateGeneration,
+    end_of_month: bool,
+    first_coupon_date: date | None,
+    penultimate_coupon_date: date | None,
+) -> _Cycle:
+    """Return the cycle ``_regular_dates`` rolls on.
+
+    That is backward from the end anchor, else forward from the start anchor, with the
+    EOM rule read from that anchor.
+    """
+    start_anchor = first_coupon_date if first_coupon_date is not None else effective_date
+    end_anchor = penultimate_coupon_date if penultimate_coupon_date is not None else maturity_date
+    if date_generation is DateGeneration.BACKWARD and end_anchor > start_anchor:
+        anchor = end_anchor
+    else:
+        anchor = start_anchor
+    return _Cycle(
+        anchor=anchor,
+        months=frequency.months,
+        end_of_month=end_of_month and is_end_of_month(anchor),
+    )
+
+
 def _build_periods(
     *,
     unadjusted: list[date],
-    frequency: Frequency,
     calendar: HolidayCalendar,
     business_day_convention: BusinessDayConvention,
     termination_business_day_convention: BusinessDayConvention,
-    end_of_month: bool,
+    cycle: _Cycle | None,
 ) -> list[SchedulePeriod]:
     periods: list[SchedulePeriod] = []
     last_index = len(unadjusted) - 2
     for index, (accrual_start, accrual_end) in enumerate(pairwise(unadjusted)):
         is_final = index == last_index
         convention = termination_business_day_convention if is_final else business_day_convention
-        is_stub = frequency is not Frequency.ONCE and not _is_regular(
-            accrual_start, accrual_end, frequency, end_of_month=end_of_month
-        )
-        reference_start, reference_end = _reference_bounds(
-            accrual_start,
-            accrual_end,
-            frequency,
-            is_stub=is_stub,
-            is_front=index == 0,
-            end_of_month=end_of_month,
+        is_stub = cycle is not None and not _is_regular(accrual_start, accrual_end, cycle)
+        reference_start, reference_end = (
+            _reference_bounds(accrual_start, accrual_end, cycle, is_front=index == 0)
+            if cycle is not None and is_stub
+            else (accrual_start, accrual_end)
         )
         periods.append(
             SchedulePeriod(
@@ -395,37 +459,32 @@ def _build_periods(
     return periods
 
 
-def _is_regular(start: date, end: date, frequency: Frequency, *, end_of_month: bool) -> bool:
-    eom = end_of_month and is_end_of_month(end)
-    return add_months(end, -frequency.months, preserve_end_of_month=eom) == start
+def _is_regular(start: date, end: date, cycle: _Cycle) -> bool:
+    """Return whether ``start`` and ``end`` are consecutive dates of the roll cycle."""
+    k = cycle.index_at_or_before(end)
+    return cycle.at(k) == end and cycle.at(k - 1) == start
 
 
 def _reference_bounds(
     accrual_start: date,
     accrual_end: date,
-    frequency: Frequency,
+    cycle: _Cycle,
     *,
-    is_stub: bool,
     is_front: bool,
-    end_of_month: bool,
 ) -> tuple[date, date]:
-    """Return the notional coupon period bounds used by ACT/ACT (ICMA).
+    """Return a stub's notional coupon period bounds, used by ACT/ACT (ICMA).
 
-    A front stub's notional period is anchored on its (regular) end date and extends
-    backwards in whole periods until it covers the accrual start. A back stub's is
-    anchored on its (regular) start date and extends forwards. Regular periods are their
-    own notional period.
+    A front stub ending on a cycle date gets the cycle dates from the last one on or
+    before its accrual start up to its end; ACT/ACT (ICMA) decomposes that span into whole
+    quasi-periods. A stub starting on a cycle date gets the span from its start to the
+    first cycle date on or after its end (ICMA Rule 251: a back stub's notional period is
+    anchored on its start). A stub touching no cycle date keeps its accrual bounds.
     """
-    if not is_stub or frequency is Frequency.ONCE:
-        return accrual_start, accrual_end
-    if is_front:
-        return accrual_start, accrual_end
-    eom = end_of_month and is_end_of_month(accrual_start)
-    reference_end = accrual_start
-    for step in range(1, _MAX_PERIODS):
-        reference_end = add_months(
-            accrual_start, frequency.months * step, preserve_end_of_month=eom
-        )
-        if reference_end >= accrual_end:
-            break
-    return accrual_start, reference_end
+    if is_front and cycle.holds(accrual_end):
+        return cycle.at(cycle.index_at_or_before(accrual_start)), accrual_end
+    if cycle.holds(accrual_start):
+        k = cycle.index_at_or_before(accrual_start) + 1
+        while cycle.at(k) < accrual_end:
+            k += 1
+        return accrual_start, cycle.at(k)
+    return accrual_start, accrual_end

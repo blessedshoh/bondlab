@@ -505,18 +505,38 @@ def _quasi_periods(period: CouponPeriod) -> list[tuple[date, date]]:
     periods until the span covers ``reference_start``; the earliest quasi-period may
     therefore begin before ``reference_start``, which is exactly the ICMA treatment of a
     long first coupon.
+
+    The steps keep ``reference_end``'s day of month, rolling to month ends when
+    ``reference_end`` is one (the EOM rule). A month end can also be a clipped date of
+    another cycle, though: Feb 28 is on the Aug-30 cycle, whose previous date is Aug 30,
+    not Aug 31, and no backward step from Feb 28 recovers the 30th. So when the backward
+    steps miss ``reference_start`` but steps forward from ``reference_start`` (EOM rule
+    read from it) land exactly on ``reference_end``, the reference period is whole periods
+    of the cycle that starts there, and those are its quasi-periods (ISDA 2006
+    Definitions, Section 4.13: the EOM rule follows the roll date). Otherwise the backward
+    steps are kept.
     """
     months = period.frequency.months
-    eom = is_end_of_month(period.reference_end)
-    boundaries = [period.reference_end]
-    cursor = period.reference_end
+    start, end = period.reference_start, period.reference_end
+    eom = is_end_of_month(end)
+    boundaries = [end]
+    cursor = end
     step = 0
-    while cursor > period.reference_start:
+    while cursor > start:
         step += 1
-        cursor = add_months(period.reference_end, -months * step, preserve_end_of_month=eom)
+        cursor = add_months(end, -months * step, preserve_end_of_month=eom)
         boundaries.append(cursor)
+    if boundaries[-1] != start:
+        forward = [start]
+        start_eom = is_end_of_month(start)
+        while forward[-1] < end:
+            forward.append(
+                add_months(start, months * len(forward), preserve_end_of_month=start_eom)
+            )
+        if forward[-1] == end:
+            return list(pairwise(forward))
     if len(boundaries) == 1:
-        boundaries.append(period.reference_start)
+        boundaries.append(start)
     boundaries.reverse()
     return list(pairwise(boundaries))
 

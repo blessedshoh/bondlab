@@ -239,3 +239,58 @@ def test_bond_preset_reproduces_the_schedule() -> None:
         issue_date=date(2024, 2, 15), maturity_date=date(2029, 2, 15), coupon_rate=0.04
     )
     assert bond.schedule.accrual_dates == _generate().accrual_dates
+
+
+def test_periods_rolled_off_a_30th_are_regular_even_when_clipped_to_february() -> None:
+    """Rolling back from Aug 30 clips Feb to its last day; those periods are still regular.
+
+    The roll anchor (Aug 30) is not a month end, so the EOM rule does not apply to the
+    cycle (ISDA 2006 Definitions, Section 4.13): Feb 28 is the clipped Aug-30 cycle date,
+    not a month-end cycle date, and every period between two cycle dates is regular.
+    """
+    schedule = _generate(effective_date=date(2020, 8, 30), maturity_date=date(2022, 8, 30))
+    assert schedule.accrual_dates == (
+        date(2020, 8, 30),
+        date(2021, 2, 28),
+        date(2021, 8, 30),
+        date(2022, 2, 28),
+        date(2022, 8, 30),
+    )
+    assert not any(p.is_stub for p in schedule.periods)
+    assert all(
+        (p.reference_start, p.reference_end) == (p.accrual_start, p.accrual_end)
+        for p in schedule.periods
+    )
+
+
+def test_note_dated_on_the_30th_pays_exactly_half_the_coupon_every_period() -> None:
+    """Uniform Offering Circular, 31 CFR 356 Appendix B: a regular half-year pays c/2."""
+    bond = FixedRateBond.us_treasury(
+        issue_date=date(2020, 8, 30), maturity_date=date(2030, 8, 30), coupon_rate=0.05
+    )
+    coupons = [f.amount for f in bond.cashflows().flows if f.rate is not None]
+    assert len(coupons) == 20
+    assert coupons == pytest.approx([2.5] * 20, abs=1e-12)
+
+
+def test_short_back_stub_off_a_month_end_cycle_is_a_stub() -> None:
+    """A last period one day short of the month-end cycle is a stub.
+
+    After a Feb 29 cycle date the month-end cycle's next date is Aug 31, so Feb 29 to
+    Aug 30 is one day short: a stub accrued over the notional Feb 29 - Aug 31 (ICMA Rule 251).
+    """
+    schedule = _generate(
+        effective_date=date(2023, 8, 31),
+        maturity_date=date(2024, 8, 30),
+        penultimate_coupon_date=date(2024, 2, 29),
+    )
+    assert schedule.accrual_dates == (date(2023, 8, 31), date(2024, 2, 29), date(2024, 8, 30))
+    regular, stub = schedule.periods
+    assert not regular.is_stub
+    assert stub.is_stub
+    assert (stub.reference_start, stub.reference_end) == (date(2024, 2, 29), date(2024, 8, 31))
+    fraction = ActActICMA().year_fraction(
+        stub.accrual_start, stub.accrual_end, stub.coupon_period(Frequency.SEMIANNUAL)
+    )
+    # 183 days of a 184-day notional half-year (Feb 29 - Aug 31, 2024), halved.
+    assert fraction == pytest.approx(183 / (2 * 184), abs=1e-15)
