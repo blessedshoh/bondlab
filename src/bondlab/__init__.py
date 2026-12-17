@@ -159,7 +159,7 @@ from bondlab.time.daycount import (
 from bondlab.time.frequency import Frequency
 from bondlab.time.schedule import DateGeneration, Schedule, SchedulePeriod
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 __all__ = [
     "CALENDARS",
